@@ -389,7 +389,6 @@ clean_data <- function(DT) {
   raw_data[, econ_benefits := factor(econ_benefits, levels = c(0L, 1L), labels = c("No benefits", "Benefits"))]
 
   # sex_dv: 0/1 gender_probe replaces the 1/2 coding; rows with missing sex (NA, -9, 0) dropped
-  raw_data <- raw_data[!is.na(gender_probe) & gender_probe <= 0]
   raw_data[, sex_dv := factor(gender_probe, levels = c(0, 1), labels = c("Female", "Male"))]
   raw_data <- raw_data[!is.na(gender_probe)]
 
