@@ -1,11 +1,7 @@
 # Two-time-point LTMLE (ltmle::ltmleMSM) for one imputed dataset: mean SF-12
 # under each static distress regime c(A0, A1), and each regime's contrast with
-# the first (reference) regime.
-#
-# One ltmleMSM() call, not one ltmle() call per regime, so the g-models are
-# fitted once and shared. The MSM is saturated (one indicator per regime, equal
-# weights), so its estimates equal those of separate ltmle() fits. Returns only
-# a compact table: the fit object is ~100 MB at n = 20k.
+# the reference regime (A0).
+
 fit_ltmle_one <- function(wide_mids, imp_idx, sl_libs, outcome, regimes,
                           sl_cv_control, gbound) {
   # mice::complete() with a vector `action` silently stacks the imputations, so
@@ -20,12 +16,10 @@ fit_ltmle_one <- function(wide_mids, imp_idx, sl_libs, outcome, regimes,
     "sl_cv_control must be a named list (V, stratifyCV, shuffle)" =
       is.list(sl_cv_control) && !is.null(names(sl_cv_control))
   )
-  # SuperLearner finds learners by name in globalenv(); fresh batchtools workers
-  # do not have the custom wrappers there.
+  # Function to upload custom learners to the global environment
   register_sl_wrappers()
 
-  # W, all measured pre-exposure. Shared with estimate_cate() via
-  # R/confounders.R: do not inline a copy here.
+  # W, follow time-varying nature of the exposure (LTMLE requires this pattern). Shared with CATE estimation pipeline with the confounders() function.
   confounders <- confounders(outcome)
   W <- grep("_1$", confounders, value = TRUE, invert = TRUE)
   L <- grep("_1$", confounders, value = TRUE)
@@ -59,11 +53,10 @@ fit_ltmle_one <- function(wide_mids, imp_idx, sl_libs, outcome, regimes,
 }
 
 # Regime means and contrasts vs the first regime, on the SF-12 scale, from a
-# saturated ltmleMSM fit. fit$beta is logit(mean) on the [0,1] scale ltmle
-# rescales Y to; the delta method carries fit$IC back to the SF-12 scale.
+# saturated ltmleMSM fit.
 ltmle_msm_estimates <- function(fit, regimes, imp_idx) {
   K  <- length(regimes)
-  # FALSE when Y was already in [0,1] and ltmle did not rescale it.
+  # FALSE when Y was already in the scale that ltmle requires.
   yr <- if (isFALSE(fit$transformOutcome)) c(0, 1) else attr(fit$transformOutcome, "Yrange")
   m   <- stats::plogis(unname(fit$beta))
   psi <- m * diff(yr) + yr[1]
@@ -74,7 +67,6 @@ ltmle_msm_estimates <- function(fit, regimes, imp_idx) {
     estimand = c(names(regimes), paste(names(regimes)[-1], "-", names(regimes)[1])),
     type     = rep(c("mean", "ate"), c(K, K - 1L)),
     estimate = c(psi, psi[-1] - psi[1]),
-    # var(IC) / n, as summary.ltmle() computes it.
     variance = unname(diag(stats::cov(D))) / nrow(D)
   )
 }
