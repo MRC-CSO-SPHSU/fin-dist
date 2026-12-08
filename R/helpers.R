@@ -19,8 +19,6 @@ make_wide <- function(df, id_col, time_col, base_cols, outcome, ..., waves = NUL
       id_cols = c({{id_col}}, {{base_cols}}),
       names_from = {{time_col}},
       values_from = -c({{id_col}}, {{time_col}}, {{base_cols}})) |>
-    # drops id_col; groups columns by time suffix. ends_with() matches trailing
-    # digits, so _10 sorts with _0.
     dplyr::select({{base_cols}}, ends_with(as.character(0:13)))
 
   attr(df_out, "n_tvars") <- length(t_conf)
@@ -35,7 +33,7 @@ make_wide <- function(df, id_col, time_col, base_cols, outcome, ..., waves = NUL
   return(df_out)
 }
 
-# Tag the exposure columns (<exposure>_<wave>) so downstream code knows the treatment nodes.
+# Tag the exposure columns (<exposure>_<wave>)
 set_exposure <- function(df, exposure) {
   require(rlang)
   exposure <- as_name(ensym(exposure))
@@ -45,11 +43,7 @@ set_exposure <- function(df, exposure) {
   return(df)
 }
 
-# function to replicate DAG arrows (counterfactual imputation for gFormulaMI)
-# DAG nodes: TI = baseline_vars, Y0 = outcome_baseline, Cl = time_lagged (E0 =
-# econ_dist_bin_lagged among them), Job/Inc = the other time-varying covariates,
-# E = exposure_vars, Y1 = outcome_var. The time-varying part repeats at every
-# time point t, the integer after a column's last "_".
+# function to specify imputation matrix in gformulaMI
 make_counterfactual_matrix <- function(return_vals) {
   baseline_vars     <- attr(return_vals, "baseline_vars")
   time_lagged       <- attr(return_vals, "time_lagged")
@@ -61,12 +55,11 @@ make_counterfactual_matrix <- function(return_vals) {
   nodes <- c(colnames(return_vals), "regime")
   p_mat <- matrix(0, nrow = length(nodes), ncol = length(nodes), dimnames = list(nodes, nodes))
 
-  wave  <- function(x) as.integer(sub(".*_", "", x))
+  wave  <- function(x) as.integer(sub(".*_", "", x)) # function to select var names by wave without the _* number at the end
   at    <- function(x, t) x[wave(x) == t]
-  waves <- sort(unique(wave(c(time_lagged, intermediate_vars))))
+  waves <- sort(unique(wave(c(time_lagged, intermediate_vars)))) # sorts vars according to their attribute 
 
-  # outcome scale at earlier time points (sf12mcs_dv_0) is not a confounder: no
-  # edges, so it is drawn intercept-only and predicts nothing
+  # outcome scale at earlier time points predicts income, employment, and lagged confounders in the immediate posterior wave (t0 -> t1)
   outcome_stem <- sub("_\\d+$", "", outcome_var)
   outcome_prev <- setdiff(grep(paste0("^", outcome_stem, "_\\d+$"), intermediate_vars, value = TRUE),
                           outcome_var)
@@ -74,8 +67,7 @@ make_counterfactual_matrix <- function(return_vals) {
   covar_vars <- setdiff(intermediate_vars, c(exposure, outcome_var, outcome_prev))
 
   edge <- function(to, from) data.table::CJ(to = to, from = from)
-  # gFormulaMI runs mice with maxit = 1 and the default (column-order) visit
-  # sequence, so a predictor is only useful if it precedes its target.
+  # verifying that predictors are visited before corresponding node in the DAG
   earlier_only <- function(e) e[match(from, nodes) < match(to, nodes)]
 
   within_t <- purrr::map(waves, \(t) data.table::rbindlist(list(
@@ -90,10 +82,12 @@ make_counterfactual_matrix <- function(return_vals) {
   )))
 
   # time-varying confounders and exposure are predicted by their immediate prior
-  # period, lagged confounders by the prior lags only (no E -> Cl in the DAG)
+  # period, lagged confounders by the prior lags (no E -> Cl in the DAG)
   across_t <- purrr::map2(waves[-1], utils::head(waves, -1), \(t, s) data.table::rbindlist(list(
     edge(c(at(covar_vars, t), at(exposure, t)), c(at(covar_vars, s), at(exposure, s))),
-    edge(at(time_lagged, t), at(time_lagged, s))
+    edge(at(time_lagged, t), at(time_lagged, s)),
+    # prior-wave outcome: Y_s -> Job, Inc, Cl at t
+    edge(c(at(covar_vars, t), at(time_lagged, t)), at(outcome_prev, s))
   )))
 
   e <- data.table::rbindlist(c(
