@@ -84,10 +84,10 @@ The `ltmle` node groups are W = {TI~cov~, Y~b~, C~l,0~, C~f,0~, Job~0~, Inc~0~} 
 The estimands are each regime's counterfactual mean, $E[Y^{a_0, a_1}]$, and its contrast with `never`, $E[Y^{a_0, a_1}] - E[Y^{0, 0}]$.
 
 
-```{r model1}
+```{r dag}
 #| echo: false
 #| include: true
-#| fig-cap: "Direct Acyclic Graph showing causal assumptions. Note: dashed lines represents unobserved confounders."
+#| fig-cap: "Direct Acyclic Graph showing causal assumptions."
 #| fig-width: 10
 #| fig-height: 12
 #| fig-align: center
@@ -99,33 +99,47 @@ dag_dot <- "
 
                   node[fontname=Arial]
                   TI [label=<<B><I>TI<SUB>cov</SUB></I></B>>]
-                  Cl [label=<<B><I>Con<SUB>l</SUB></I></B>>]
-                  J [label=<<B><I>Job</I></B>>]
-                  I [label=<<B><I>Inc</I></B>>]
-                  E [label=<<B><I>FD<SUB>t</SUB></I></B>>, 
+                  Cl0 [label=<<B><I>CfL<SUB>t</SUB></I></B>>]
+                  Cl1 [label=<<B><I>CfL<SUB>t+1</SUB></I></B>>]
+                  J0 [label=<<B><I>Job<SUB>t</SUB></I></B>>]
+                  J1 [label=<<B><I>Job<SUB>t+1</SUB></I></B>>]
+                  I0 [label=<<B><I>Inc<SUB>t</SUB></I></B>>]
+                  I1 [label=<<B><I>Inc<SUB>t+1</SUB></I></B>>]
+                  E0 [label=<<B><I>FD<SUB>t</SUB></I></B>>, 
                       fontcolor=deepskyblue4, 
                       color=deepskyblue4]
-                  E0 [label=<<B><I>FD<SUB>t-1</SUB></I></B>>]
-                  Y0 [label=<<B><I>SF12<SUB>b</SUB></I></B>>]
-                  Yi [label=<<B><I>SF12<SUB>t-1</SUB></I></B>>,
-                      style=dashed]
-                  Y1 [label=<<B><I>SF12<SUB>t</SUB></I></B>>,
+                  E1 [label=<<B><I>FD<SUB>t+1</SUB></I></B>>,
+                      fontcolor=deepskyblue4, 
+                      color=deepskyblue4]
+                  Y0 [label=<<B><I>SF12<SUB>t</SUB></I></B>>,
                       fontcolor=darkorange2, 
                       color=darkorange2]
-
-                  E -> Y1
-                  TI -> E, Y1, Cl, Y0
-                  Cl -> E, Y1, J
-                  J -> I, E
-                  I -> E, Y1
-                  Y0 -> Yi, Cl, J
-                  Yi -> Y1
-                  E0 -> E, Yi, J
+                  Y1 [label=<<B><I>SF12<SUB>t+1</SUB></I></B>>,
+                      fontcolor=darkorange2, 
+                      color=darkorange2]
+                  Yi [label=<<B><I>SF12<SUB>b</SUB></I></B>>,
+                      style=dashed]
+                  
+                  E1 -> Y1
+                  Cl0 -> Cl1
+                  I0 -> I1
+                  J0 -> J1
+                  TI -> E0, E1, Y0, Y1, Cl0, Cl1, I0, I1, J0, J1
+                  Cl0 -> E0, Y0, J0, I0
+                  Cl1 -> E1, Y1, J1, I1
+                  J0 -> I0, E0
+                  J1 -> I1, E1
+                  I0 -> E0, Y0
+                  I1 -> E1, Y1
+                  Yi -> Y0, Cl0, J0
+                  Y0 -> Y1, J1, I1, Cl1
+                  E0 -> E1, Y0, J1
 
                   {rank=min; TI}
-                  {rank=same; E, E0}
-                  {rank=same; Cl}
-                  {rank=same; J, I}
+                  {rank=same; E0, E1}
+                  {rank=same; Cl0, Cl1}
+                  {rank=same; J0, J1}
+                  {rank=same; I0, I1}
                   {rank=max; Y0, Yi, Y1}
             }
                   "
