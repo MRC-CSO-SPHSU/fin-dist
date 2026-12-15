@@ -1,4 +1,4 @@
-# Intersectional strata (sex x race x education) for the DR-learner GATE arm.
+# Intersectional strata (sex x race) for the DR-learner GATE arm.
 make_strata <- function(df) {
   needed <- c("sex_dv_fact_base", "race_base") #, "hiqual_dv_fact_base")
   missing_cols <- setdiff(needed, names(df))

@@ -405,7 +405,7 @@ ggsave(
 
 # Secondary analysis: effect measure modification by intersectional stratum (DR-learner)
 
-The marginal LTMLE above gives population-average effects. This section asks *for whom* the effect differs: additive-scale effect measure modification by intersectional social position. We estimate the *GATE* (group average treatment effect) of each of the four regimes, and of each contrast with `never`, within the 12 strata $j$ (sex × ethnicity × education), with the DR-learner approach of [**Chernozhukov et al. 2022**](https://causalml-book.org/chapters/CausalML_book_2022.pdf):
+The marginal LTMLE above gives population-average effects. This section asks *for whom* the effect differs: additive-scale effect measure modification by intersectional social position. We estimate the *GATE* (group average treatment effect) of each of the four regimes, and of each contrast with `never`, within the 12 strata $j$ (sex × ethnicity), with the DR-learner approach of [**Chernozhukov et al. 2022**](https://causalml-book.org/chapters/CausalML_book_2022.pdf):
 
 $$\mu_j(\bar a) = E[\,Y^{\bar a} \mid S = j\,], \qquad \Delta_j(\bar a) = E[\,Y^{\bar a} - Y^{\text{never}} \mid S = j\,]$$
 
@@ -438,7 +438,7 @@ cate_wide <- function(type_, levels_, caption) {
     mutate(estimand = as.character(estimand)) |>
     knitr::kable(
       digits    = 2,
-      col.names = c("Estimand", "Stratum (sex:race:education)",
+      col.names = c("Estimand", "Stratum (sex:ethnicity)",
                     rep(c("Effect", "LL", "UL"), length(waves) * length(scales))),
       caption   = caption
     ) |>
