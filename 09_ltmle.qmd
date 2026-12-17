@@ -1,6 +1,6 @@
 ---
-title: "LTMLE main report"
-subtitle: "Effect of transitioning between two waves into health outcomes"
+title: "Effect of financial distress trajectories on health outcomes"
+subtitle: "Trajectories based on two waves"
 author: "Darwin Del Castillo"
 format:
   html:
@@ -77,8 +77,8 @@ The `ltmle` node groups are W = {TI~cov~, Y~b~, C~l,0~, C~f,0~, Job~0~, Inc~0~} 
 | Regime | A~0~ | A~1~ | Meaning |
 |---|:-:|:-:|---|
 | `never` | 0 | 0 | No financial distress at either wave |
-| `before` | 1 | 0 | Distress at `start_wave` only (exit) |
-| `now` | 0 | 1 | Distress at `final_wave` only (entry) |
+| `before` | 1 | 0 | Distress in the past wave only (exit) |
+| `now` | 0 | 1 | Distress in the current wave only (entry) |
 | `permanent` | 1 | 1 | Distress at both waves |
 
 The estimands are each regime's counterfactual mean, $E[Y^{a_0, a_1}]$, and its contrast with `never`, $E[Y^{a_0, a_1}] - E[Y^{0, 0}]$.
@@ -89,7 +89,7 @@ The estimands are each regime's counterfactual mean, $E[Y^{a_0, a_1}]$, and its 
 #| include: true
 #| fig-cap: "Direct Acyclic Graph showing causal assumptions."
 #| fig-width: 10
-#| fig-height: 12
+#| fig-height: 8
 #| fig-align: center
 #| out-width: 90%
 
@@ -205,7 +205,21 @@ bind_scales <- function(x, f = identity) {
 ```
 
 # Fit LTMLE
-We fit a two-time-point LTMLE with `ltmle::ltmleMSM()`. Its working marginal structural model is saturated (one indicator per regime). So the regime means equal those from separate `ltmle()` fits, but the exposure (g) models are fitted once and shared by all four regimes. The outcome (Q) and exposure models use a SuperLearner library: mean, GLM, degree-2 and degree-3 polynomials, GAM, neural network, random forest and XGBoost. The cumulative probability of following each regime is bounded below at 0.001. Standard errors come from the influence curve. `ltmle` works on an outcome rescaled to [0, 1], and the delta method carries the estimates and influence curves back to SF-12 points. Estimates are pooled across imputations with Rubin's rules.
+We fit a two-time-point LTMLE with `ltmle::ltmleMSM()`. The outcome and exposure models use a SuperLearner ensemble library (@tbl-sl).
+
+| Learner                | Settings                                                                                  |
+|------------------------|-------------------------------------------------------------------------------------------|
+| Mean                   | Intercept only (benchmark)                                                                |
+| GLM                    | Main effects                                                                              |
+| Polynomial regression  | Main effects plus squares (degree 2) or squares and cubes (degree 3) of the standardised continuous covariates |
+| GAM                    | Smoothing splines with 2 degrees of freedom for covariates with more than 4 distinct values |
+| Neural network         | One hidden layer of 50 units, weight decay 0.02, 200 iterations, best of 2 random starts, standardised inputs |
+| Random forest          | 500 trees, minimum node size 20                                                           |
+| XGBoost                | 1,000 trees, maximum depth 4, learning rate 0.1, minimum 10 observations per node         |
+
+: SuperLearner library for the LTMLE outcome and exposure models and the DR-learner nuisance models. Learners are combined by 5-fold cross-validation. {#tbl-sl}
+
+The cumulative probability of following each regime is bounded below at 0.001. Standard errors come from the influence curve. Estimates are pooled across imputations with Rubin's rules.
 
 The table reports each regime's counterfactual mean (`mean`) and its contrast with `never` (`ate`), in points on the scale named in each row.
 
@@ -226,7 +240,7 @@ main_results |>
   kableExtra::add_header_above(c(" " = 3, setNames(rep(4, length(waves)), window_labels[waves])))
 ```
 
-# Sensitivity analysis: g-formula with multiple imputation
+# Sensitivity analysis: g-formula
 We fit a g-formula model with multiple imputation (`gFormulaMI`) under the same four regimes, with the same confounders and imputation model. The following tables compare the counterfactual means and the contrasts with `never` estimated with LTMLE and with g-formula MI.
 
 ## Counterfactual means
@@ -282,13 +296,13 @@ ate_long |>
     digits    = 3,
     col.names = c("Scale", "Contrast", "Method",
                   rep(c("Effect", "SE", "LL", "UL"), length(waves))),
-    caption   = "Contrast of each regime with never: LTMLE vs g-formula MI, by SF-12 scale."
+    caption   = "Contrast of each regime with never (ATE): LTMLE vs g-formula MI, by SF-12 scale."
   ) |>
   kableExtra::add_header_above(c(" " = 3, setNames(rep(4, length(waves)), window_labels[waves])))
 ```
 
-# Sensitivity 2: LTMLE with a stricter bound on g, to explore potential positivity violations
-We refit the LTMLE with the cumulative probability of each regime bounded below at 0.025 instead of 0.001.
+# Sensitivity 2: LTMLE with a stricter bound on g
+We refit the LTMLE with the cumulative probability of each regime bounded below at 0.025 instead of 0.001 to test robustness against potential positivity violations.
 
 ```{r fit-ltmle-gbound}
 sens1_results <- bind_scales(ltmle_sens1_results)
@@ -368,7 +382,7 @@ ggsave(
 #| include: true
 #| eval: true
 #| column: page
-#| fig-cap: "Contrast of each financial distress regime with never being distressed, for the SF-12 mental (MCS) and physical (PCS) component summaries (95% CI), by window (waves 3–4, 8–9 and 12–13). The first row corresponds to results from the LTMLE model, whereas the second row corresponds to the g-formula model."
+#| fig-cap: "Average treatment effect of each financial distress regime with never being distressed, for the SF-12 mental (MCS) and physical (PCS) component summaries (95% CI), by window (waves 3–4, 8–9 and 12–13). The first row corresponds to results from the LTMLE model, whereas the second row corresponds to the g-formula model."
 #| fig-width: 14
 #| fig-height: 4.5
 
@@ -405,13 +419,13 @@ ggsave(
 
 # Secondary analysis: effect measure modification by intersectional stratum (DR-learner)
 
-The marginal LTMLE above gives population-average effects. This section asks *for whom* the effect differs: additive-scale effect measure modification by intersectional social position. We estimate the *GATE* (group average treatment effect) of each of the four regimes, and of each contrast with `never`, within the 12 strata $j$ (sex × ethnicity), with the DR-learner approach of [**Chernozhukov et al. 2022**](https://causalml-book.org/chapters/CausalML_book_2022.pdf):
+The marginal LTMLE above gives population-average effects. This section asks *for whom* the effect differs: additive-scale effect measure modification by each social identity. The *GATE* (group average treatment effect) was estimated, contrasting the effect of each trajectory and comparing such effect with `never`, within the 4 strata $j$ (sex × ethnicity). The estimator was the DR-learner from [**Chernozhukov et al. 2022**](https://causalml-book.org/chapters/CausalML_book_2022.pdf):
 
-$$\mu_j(\bar a) = E[\,Y^{\bar a} \mid S = j\,], \qquad \Delta_j(\bar a) = E[\,Y^{\bar a} - Y^{\text{never}} \mid S = j\,]$$
+$$\mu_j(\bar a) = E[\,Y^{\bar a} \mid S = j\,], \qquad GATE = E[\,Y^{\text{never}} - Y^{\bar a} \mid S = j\,]$$
 
 for $\bar a \in \{\text{never}, \text{before}, \text{now}, \text{permanent}\}$ (means) and $\bar a \in \{\text{before}, \text{now}, \text{permanent}\}$ (contrasts). As in the LTMLE contrasts, a negative $\Delta_j$ is a reduction in SF-12 points.
 
-For each regime we build one sequential doubly robust pseudo-outcome per person (Bang & Robins 2005), from out-of-fold SuperLearner predictions: exposure models at both waves, an outcome model at the final wave among the people who followed the regime, and its sequential regression on baseline covariates. The cumulative probability of following each regime is bounded below at 0.001. We average the pseudo-outcomes within stratum, with influence-curve standard errors, and pool the estimates across imputations with Rubin's rules.
+For each regime we build one sequential doubly robust pseudo-outcome per person ([**Bang & Robins 2005**](doi.org/10.1111/j.1541-0420.2005.00377.x)), from out-of-fold SuperLearner predictions. The pseudo-outcomes within stratum were averaged using influence-curve standard errors, and the estimates were pooled across imputations with Rubin's rules.
 
 ## Effects by stratum
 
@@ -457,27 +471,6 @@ cate_wide("ate", contrasts,
           "Stratum-specific contrasts with never (negative = SF-12 points lost) by SF-12 scale, pooled across imputations with Rubin's rules")
 ```
 
-```{r cate-sanity}
-#| output: false
-#| include: false
-#| eval: true
-
-### Marginal DR-learner estimates against the LTMLE (as a diagnostic check).
-
-# Both target the same estimands on the same scale, so no sign flip is needed.
-bind_rows(
-  bind_scales(cate_results, \(x) x$overall) |> mutate(method = "DR-learner"),
-  bind_scales(ltmle_results)                 |> mutate(method = "LTMLE")
-) |>
-  mutate(estimand = factor(estimand, levels = c(regimes, contrasts))) |>
-  arrange(scale, wave, estimand, type, method) |>
-  select(scale, wave, estimand, method, effect, ll, ul) |>
-  knitr::kable(
-    digits  = 3,
-    caption = "Diagnostic check by SF-12 scale: the marginal DR-learner estimate of each regime mean and contrast with never against the LTMLE. The two target the same estimands and should agree."
-  )
-```
-
 ## Caterpillar plot
 
 ```{r plot-cate-caterpillar}
@@ -485,9 +478,9 @@ bind_rows(
 #| include: true
 #| eval: true
 #| column: page
-#| fig-cap: "Stratum-specific contrasts of each financial distress regime with never being distressed, for the SF-12 mental (MCS) and physical (PCS) component summaries (95% CI), by window (waves 3–4, 8–9 and 12–13). Negative values are SF-12 points lost relative to never being distressed. Strata are ordered by the waves 8–9 MCS permanent − never effect. Dashed lines are that scale's and window's marginal LTMLE contrast."
-#| fig-width: 15
-#| fig-height: 12
+#| fig-cap: "Stratum-specific contrasts (GATE) of each financial distress regime, for the SF-12 mental (MCS) and physical (PCS) component summaries (95% CI), by analytic window (waves 3–4, 8–9 and 12–13). Negative values are SF-12 points lost relative to never being distressed. Dashed lines are that scale's and window's marginal LTMLE contrast, and shaded bands its 95% CI."
+#| fig-width: 16
+#| fig-height: 10
 
 # One stratum order for every window (sorted by the index window's MCS effect),
 # so the rows line up across the three panels.
@@ -504,7 +497,7 @@ strata_order <- unique(c(strata_order, setdiff(as.character(gate_ate$strata_labe
 
 ref_ate <- bind_scales(ltmle_results) |>
   filter(type == "ate") |>
-  transmute(scale, wave, estimand = factor(estimand, levels = contrasts), ref = effect)
+  transmute(scale, wave, estimand = factor(estimand, levels = contrasts), ref = effect, ll, ul)
 
 cate_caterpillar <- plot_by_wave(
   \(w) gate_ate |>
@@ -512,17 +505,21 @@ cate_caterpillar <- plot_by_wave(
     mutate(strata_label = factor(as.character(strata_label), levels = strata_order)) |>
     ggplot(aes(x = effect, y = strata_label)) +
     theme_bw() +
+    # Marginal LTMLE 95% CI as a full-height band, drawn first so strata sit on top of it.
+    geom_rect(data = filter(ref_ate, wave == w), aes(xmin = ll, xmax = ul, fill = estimand),
+              ymin = -Inf, ymax = Inf, alpha = 0.15, inherit.aes = FALSE) +
     geom_vline(xintercept = 0, linetype = "dotted", colour = "grey60") +
     geom_vline(data = filter(ref_ate, wave == w), aes(xintercept = ref, colour = estimand),
                linetype = "dashed") +
     geom_pointrange(aes(xmin = ll, xmax = ul, colour = estimand), size = 0.4) +
     # drop = FALSE keeps each contrast's colour fixed across panels, matching the contrast plot.
-    scale_colour_brewer(palette = "Set1", drop = FALSE) +
+    scale_colour_brewer(palette = "Set1", drop = FALSE, aesthetics = c("colour", "fill")) +
+    scale_x_continuous(breaks = c(-15,-10, -5, 0)) +
     labs(x = "Difference in SF-12 points from never distressed (95% CI)",
          y = NULL) +
     facet_grid(estimand ~ scale) +
     theme(panel.grid.minor = element_blank()),
-  xlim = range(0, gate_ate$ll, gate_ate$ul, ref_ate$ref, na.rm = TRUE)
+  xlim = range(0, gate_ate$ll, gate_ate$ul, ref_ate$ll, ref_ate$ul, na.rm = TRUE)
 )
 
 print(cate_caterpillar)
@@ -530,16 +527,6 @@ print(cate_caterpillar)
 ggsave(
   filename = here::here("outputs", "figs", "ltmle_cate_caterpillar.png"),
   plot     = cate_caterpillar,
-  width = 15, height = 12, dpi = 300
+  width = 16, height = 10, dpi = 300
 )
-```
-
-
-```{r cate-thinnest}
-#| output: false
-#| include: false
-#| eval: false
-thin <- gate |> dplyr::slice_min(n_j_min, n = 1, with_ties = FALSE)
-
-# Three cautions bound this section. First, congeniality between the imputation model and a between-stratum contrast is improved by the saturated $A \times S$ imputation terms but not exact — the exposure and outcome models used in the analysis are nonparametric in all of $W$. Second, the sparsest stratum (`r thin$scale`, n ≈ `r thin$n_j_min` at ~`r round(thin$pct_exposed)`% exposed) rests on roughly `r round(thin$n_j_min * thin$pct_exposed / 100)` exposed observations; its wide interval and its ĝ diagnostics keep that near-violation of positivity visible. Third, the 12 stratum-specific standard errors ignore the correlation across strata induced by the shared exposure and outcome model fits, as is conventional.
 ```
