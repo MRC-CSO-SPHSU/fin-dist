@@ -438,7 +438,7 @@ The marginal LTMLE above gives population-average effects. This section asks *fo
 
 $$\mu_j(\bar a) = E[\,Y^{\bar a} \mid S = j\,], \qquad GATE = E[\,Y^{\text{never}} - Y^{\bar a} \mid S = j\,]$$
 
-for $\bar a \in \{\text{never}, \text{before}, \text{now}, \text{permanent}\}$ (means) and $\bar a \in \{\text{before}, \text{now}, \text{permanent}\}$ (contrasts). As in the LTMLE contrasts, a negative $\Delta_j$ is a reduction in SF-12 points.
+for $\bar a \in \{\text{never}, \text{before}, \text{now}, \text{permanent}\}$ (marginal means) and $\bar a \in \{\text{before}, \text{now}, \text{permanent}\}$ (GATE). As in the LTMLE contrasts, a negative $\Delta_j$ is a reduction in SF-12 points.
 
 For each regime we build one sequential doubly robust pseudo-outcome per person ([**Bang & Robins 2005**](doi.org/10.1111/j.1541-0420.2005.00377.x)), from out-of-fold SuperLearner predictions. The pseudo-outcomes within stratum were averaged using influence-curve standard errors, and the estimates were pooled across imputations with Rubin's rules.
 
