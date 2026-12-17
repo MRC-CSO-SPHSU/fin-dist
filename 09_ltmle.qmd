@@ -5,6 +5,10 @@ author: "Darwin Del Castillo"
 format:
   html:
     number-sections: true
+    # column: screen-inset puts the image on a CSS grid, where fig-align cannot centre it when out-width < 100%.
+    include-in-header:
+      text: |
+        <style>img.figure-img.column-screen-inset { justify-self: center; }</style>
 toc: false
 
 editor: source
@@ -91,7 +95,6 @@ The estimands are each regime's counterfactual mean, $E[Y^{a_0, a_1}]$, and its 
 #| fig-width: 10
 #| fig-height: 8
 #| fig-align: center
-#| out-width: 90%
 
 dag_dot <- "
                   digraph{
@@ -224,6 +227,8 @@ The cumulative probability of following each regime is bounded below at 0.001. S
 The table reports each regime's counterfactual mean (`mean`) and its contrast with `never` (`ate`), in points on the scale named in each row.
 
 ```{r fit-ltmle}
+#| output: true
+#| column: screen-inset
 main_results <- bind_scales(ltmle_results)
 waves <- levels(main_results$wave)
 
@@ -245,6 +250,8 @@ We fit a g-formula model with multiple imputation (`gFormulaMI`) under the same 
 
 ## Counterfactual means
 ```{r fit-sensitivity}
+#| output: true
+#| column: screen-inset
 # One row per scale x window x method x regime, reused by the plot below.
 means_long <- bind_scales(comparison, \(x) x$marginal) |>
   pivot_longer(
@@ -274,6 +281,8 @@ means_long |>
 
 ## Contrasts with `never`
 ```{r fit-sensitivity-ate}
+#| output: true
+#| column: screen-inset
 # One row per scale x window x method x contrast, reused by the plot below.
 ate_long <- bind_scales(comparison, \(x) x$ate) |>
   pivot_longer(
@@ -305,6 +314,8 @@ ate_long |>
 We refit the LTMLE with the cumulative probability of each regime bounded below at 0.025 instead of 0.001 to test robustness against potential positivity violations.
 
 ```{r fit-ltmle-gbound}
+#| output: true
+#| column: screen-inset
 sens1_results <- bind_scales(ltmle_sens1_results)
 waves <- levels(sens1_results$wave)
 
@@ -343,10 +354,12 @@ Population mean SF-12 score under each regime, for both component summaries.
 #| output: true
 #| include: true
 #| eval: true
-#| column: page
+#| column: screen-inset
 #| fig-cap: "Counterfactual mean SF-12 mental (MCS) and physical (PCS) component summaries under each financial distress regime (95% CI), by window (waves 3–4, 8–9 and 12–13). The first row corresponds to results from the LTMLE model, whereas the second row corresponds to the g-formula model."
 #| fig-width: 14
 #| fig-height: 5
+#| fig-dpi: 96
+#| out-width: 75%
 
 results_comparison_marginal <- plot_by_wave(
   \(w) means_long |>
@@ -381,10 +394,12 @@ ggsave(
 #| output: true
 #| include: true
 #| eval: true
-#| column: page
+#| column: screen-inset
 #| fig-cap: "Average treatment effect of each financial distress regime with never being distressed, for the SF-12 mental (MCS) and physical (PCS) component summaries (95% CI), by window (waves 3–4, 8–9 and 12–13). The first row corresponds to results from the LTMLE model, whereas the second row corresponds to the g-formula model."
 #| fig-width: 14
 #| fig-height: 4.5
+#| fig-dpi: 96
+#| out-width: 75%
 
 results_comparison_ate <- plot_by_wave(
   \(w) ate_long |>
@@ -477,10 +492,12 @@ cate_wide("ate", contrasts,
 #| output: true
 #| include: true
 #| eval: true
-#| column: page
+#| column: screen-inset
 #| fig-cap: "Stratum-specific contrasts (GATE) of each financial distress regime, for the SF-12 mental (MCS) and physical (PCS) component summaries (95% CI), by analytic window (waves 3–4, 8–9 and 12–13). Negative values are SF-12 points lost relative to never being distressed. Dashed lines are that scale's and window's marginal LTMLE contrast, and shaded bands its 95% CI."
-#| fig-width: 16
-#| fig-height: 10
+#| fig-width: 14
+#| fig-height: 8
+#| fig-dpi: 96
+#| out-width: 75%
 
 # One stratum order for every window (sorted by the index window's MCS effect),
 # so the rows line up across the three panels.
@@ -515,7 +532,7 @@ cate_caterpillar <- plot_by_wave(
     # drop = FALSE keeps each contrast's colour fixed across panels, matching the contrast plot.
     scale_colour_brewer(palette = "Set1", drop = FALSE, aesthetics = c("colour", "fill")) +
     scale_x_continuous(breaks = c(-15,-10, -5, 0)) +
-    labs(x = "Difference in SF-12 points from never distressed (95% CI)",
+    labs(x = "Difference in SF-12 points\nfrom never distressed (95% CI)",
          y = NULL) +
     facet_grid(estimand ~ scale) +
     theme(panel.grid.minor = element_blank()),
