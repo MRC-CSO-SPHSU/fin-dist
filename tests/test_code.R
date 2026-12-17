@@ -1195,10 +1195,14 @@ test_that("make_counterfactual_matrix follows the DAG and the ltmle adjustment s
   # the g-formula outcome model adjusts for exactly the ltmle W, L1, A0 and A1
   expect_setequal(colnames(pm)[pm["sf12mcs_dv_1", ] == 1],
                   c(confounders("MCS"), "econ_dist_bin_0", "econ_dist_bin_1"))
-  # the start-wave outcome is not a confounder: no parents, and it predicts
-  # nothing (the regime row is all ones by construction)
+  # the start-wave outcome is not a confounder: no parents, and it predicts only
+  # the next wave's Job, Inc and lagged confounders (the regime row is all ones
+  # by construction)
   expect_true(all(pm["sf12mcs_dv_0", ] == 0))
-  expect_true(all(pm[setdiff(nodes, "regime"), "sf12mcs_dv_0"] == 0))
+  expect_setequal(setdiff(rownames(pm)[pm[, "sf12mcs_dv_0"] == 1], "regime"),
+                  c("age_dv_1", "gor_dv_fact_1", "econ_emp_bin_fact_1", "log_income_1",
+                    "pcs_lagged_1", "dnc_lagged_1", "home_owner_lagged_1",
+                    "econ_benefits_lagged_1", "mastat_lagged_1"))
   # pcs_lagged_1 is measured with A0, so A0 does not cause it; final-wave income
   # responds to A0 and to its own past
   expect_equal(pm["pcs_lagged_1", "econ_dist_bin_0"], 0)
