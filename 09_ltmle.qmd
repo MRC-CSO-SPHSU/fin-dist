@@ -1,0 +1,549 @@
+---
+title: "Effect of financial distress trajectories on health outcomes"
+subtitle: "Trajectories based on two waves"
+author: "Darwin Del Castillo"
+format:
+  html:
+    number-sections: true
+    # column: screen-inset puts the image on a CSS grid, where fig-align cannot centre it when out-width < 100%.
+    include-in-header:
+      text: |
+        <style>img.figure-img.column-screen-inset { justify-self: center; }</style>
+toc: false
+
+editor: source
+---
+
+# Data
+Data comes from the UK Household Longitudinal Study (UKHLS), also known as Understanding Society. Each analytic sample is a window of two consecutive waves, with financial distress measured at both. The index window is waves 8 -- 9 (2016 -- 2019; mid-point in the economic prosperity of the 2010s). Secondary windows are waves 3 -- 4 (2011 -- 2014; closely after the 2008 economic shock) and waves 12 -- 13 (2020 -- 2023; COVID-19 pandemic and cost-of-living crisis).
+
+Each window draws on four waves:
+
+| Window | Baseline SF-12 (`pre_wave`) | Time-invariant covariates and first lags (`base_wave`) | First exposure, A~0~ (`start_wave`) | Second exposure and outcome, A~1~ and Y (`final_wave`) |
+|---|:-:|:-:|:-:|:-:|
+| Waves 3 -- 4 | 1 | 2 | 3 | 4 |
+| Waves 8 -- 9 | 6 | 7 | 8 | 9 |
+| Waves 12 -- 13 | 10 | 11 | 12 | 13 |
+
+The sample keeps people who responded at both `start_wave` and `final_wave` and have a baseline SF-12 on the outcome's scale.
+
+```{r setup}
+#| output: false
+here::i_am("09_ltmle.qmd")
+
+pacman::p_load(DiagrammeR,
+               tidyverse,
+               mice,
+               targets,
+               knitr,
+               ggplot2,
+               cowplot)
+
+# The targets store lives at the project root.
+tar_store <- here::here("_targets")
+
+# The pipeline estimates both SF-12 scales (tar_map over outcome = MCS / PCS).
+scales <- c("MCS", "PCS")
+
+source(here::here("R", "import_cleaning.R"))
+source(here::here("R", "helpers.R"))
+```
+
+# Model specification: two waves of exposure, time-invariant covariates + time-varying confounders + baseline outcome
+Within each window, we estimate the effect of financial distress at two consecutive waves (A~0~ at `start_wave`, A~1~ at `final_wave`) on SF-12 at `final_wave`. Confounders measured between the two exposures (L~1~) can be affected by A~0~ and also confound A~1~. Adjusting for them in a single outcome regression would block part of the effect of A~0~, so we use longitudinal TMLE (LTMLE), which handles this time-varying confounding. The data enter `ltmle` in the node order W → A~0~ → L~1~ → A~1~ → Y.
+
+**Notation** (suffix `_0` = `start_wave`, `_1` = `final_wave`; t indexes the two time points)
+
+- TI~cov~: time-invariant covariates, measured at `base_wave`:
+    - Sex (`sex_dv_fact_base`)
+    - Ethnicity (`race_base`)
+    - Highest educational qualification (`hiqual_dv_fact_base`)
+- Y~b~: SF-12 at `pre_wave`, on the outcome's scale: mental (`sf12mcs_dv_base`) or physical (`sf12pcs_dv_base`).
+- C~l,t~: lagged confounders, measured at the wave before t:
+    - Number of dependents (`dnc_lagged_t`, 0, 1, 2+)
+    - Economic benefits receipt (`econ_benefits_lagged_t`, yes/no)
+    - Home ownership status (`home_owner_lagged_t`, yes/no)
+    - Marital status (`mastat_lagged_t`, partnered vs not partnered)
+    - The other SF-12 component (`pcs_lagged_t` for MCS, `mcs_lagged_t` for PCS)
+    - Lagged exposure: financial distress at `base_wave` (`econ_dist_bin_lagged_0`, yes/no). At t = 1 this lag is A~0~ itself, so it is not repeated.
+- C~f,t~: other confounders at t (not lagged)
+    - Region of residence (GOR) (`gor_dv_fact_t`)
+    - Age (`age_dv_t`)
+- Job~t~: employment status (`econ_emp_bin_fact_t`, employed vs not employed)
+- Inc~t~: income (`log_income_t`)
+- A~t~: financial distress at t (`econ_dist_bin_0`, `econ_dist_bin_1`, yes/no)
+- Y: the SF-12 component summary at `final_wave`: mental (`sf12mcs_dv_1`) or physical (`sf12pcs_dv_1`).
+
+The `ltmle` node groups are W = {TI~cov~, Y~b~, C~l,0~, C~f,0~, Job~0~, Inc~0~} and L~1~ = {C~l,1~, C~f,1~, Job~1~, Inc~1~}.
+
+**Regimes.** Static interventions on (A~0~, A~1~), with `never` as the reference:
+
+| Regime | A~0~ | A~1~ | Meaning |
+|---|:-:|:-:|---|
+| `never` | 0 | 0 | No financial distress at either wave |
+| `before` | 1 | 0 | Distress in the past wave only (exit) |
+| `now` | 0 | 1 | Distress in the current wave only (entry) |
+| `permanent` | 1 | 1 | Distress at both waves |
+
+The estimands are each regime's counterfactual mean, $E[Y^{a_0, a_1}]$, and its contrast with `never`, $E[Y^{a_0, a_1}] - E[Y^{0, 0}]$.
+
+
+```{r dag}
+#| echo: false
+#| include: true
+#| fig-cap: "Direct Acyclic Graph showing causal assumptions."
+#| fig-width: 10
+#| fig-height: 8
+#| fig-align: center
+
+dag_dot <- "
+                  digraph{
+                  graph[rankdir=TB]
+
+                  node[fontname=Arial]
+                  TI [label=<<B><I>TI<SUB>cov</SUB></I></B>>]
+                  Cl0 [label=<<B><I>CfL<SUB>t</SUB></I></B>>]
+                  Cl1 [label=<<B><I>CfL<SUB>t+1</SUB></I></B>>]
+                  J0 [label=<<B><I>Job<SUB>t</SUB></I></B>>]
+                  J1 [label=<<B><I>Job<SUB>t+1</SUB></I></B>>]
+                  I0 [label=<<B><I>Inc<SUB>t</SUB></I></B>>]
+                  I1 [label=<<B><I>Inc<SUB>t+1</SUB></I></B>>]
+                  E0 [label=<<B><I>FD<SUB>t</SUB></I></B>>, 
+                      fontcolor=deepskyblue4, 
+                      color=deepskyblue4]
+                  E1 [label=<<B><I>FD<SUB>t+1</SUB></I></B>>,
+                      fontcolor=deepskyblue4, 
+                      color=deepskyblue4]
+                  Y0 [label=<<B><I>SF12<SUB>t</SUB></I></B>>,
+                      fontcolor=darkorange2, 
+                      color=darkorange2]
+                  Y1 [label=<<B><I>SF12<SUB>t+1</SUB></I></B>>,
+                      fontcolor=darkorange2, 
+                      color=darkorange2]
+                  Yi [label=<<B><I>SF12<SUB>b</SUB></I></B>>,
+                      style=dashed]
+                  
+                  E1 -> Y1
+                  Cl0 -> Cl1
+                  I0 -> I1
+                  J0 -> J1
+                  TI -> E0, E1, Y0, Y1, Cl0, Cl1, I0, I1, J0, J1
+                  Cl0 -> E0, Y0, J0, I0
+                  Cl1 -> E1, Y1, J1, I1
+                  J0 -> I0, E0
+                  J1 -> I1, E1
+                  I0 -> E0, Y0
+                  I1 -> E1, Y1
+                  Yi -> Y0, Cl0, J0
+                  Y0 -> Y1, J1, I1, Cl1
+                  E0 -> E1, Y0, J1
+
+                  {rank=min; TI}
+                  {rank=same; E0, E1}
+                  {rank=same; Cl0, Cl1}
+                  {rank=same; J0, J1}
+                  {rank=same; I0, I1}
+                  {rank=max; Y0, Yi, Y1}
+            }
+                  "
+
+if (knitr::is_html_output()) {
+  DiagrammeR::grViz(dag_dot)
+} else {
+  # PDF/docx cannot embed htmlwidgets: render DOT to a file (vector for LaTeX, PNG otherwise).
+  ext <- if (knitr::is_latex_output()) "pdf" else "png"
+  dag_file <- here::here("outputs", "figs", "dag", paste0("dag_ltmle.", ext))
+  dir.create(dirname(dag_file), recursive = TRUE, showWarnings = FALSE)
+  dag_svg <- charToRaw(DiagrammeRsvg::export_svg(DiagrammeR::grViz(dag_dot)))
+  if (ext == "pdf") rsvg::rsvg_pdf(dag_svg, dag_file) else rsvg::rsvg_png(dag_svg, dag_file, width = 2000)
+  knitr::include_graphics(dag_file)
+}
+```
+
+# Data preparation
+The report reads the cached results of the `targets` pipeline (`_targets.R` at the repo root). Each target exists once per window and SF-12 scale.
+
+```{r data_prep}
+#| output: false
+# Targets are named <target>_<window>_<scale>; tar_map() turns "w3-4" into "w3.4".
+window_labels <- c(w3.4 = "Waves 3–4", w8.9 = "Waves 8–9", w12.13 = "Waves 12–13")
+
+# Same names and order as ltmle_regimes in _targets.R; `never` is the reference.
+regimes   <- c("never", "before", "now", "permanent")
+contrasts <- paste(regimes[-1], "-", regimes[1])
+
+tar_load(c(ltmle_results_w3.4_MCS,         ltmle_results_w3.4_PCS,
+           ltmle_results_w8.9_MCS,         ltmle_results_w8.9_PCS,
+           ltmle_results_w12.13_MCS,       ltmle_results_w12.13_PCS,
+           ltmle_sens1_results_w3.4_MCS,   ltmle_sens1_results_w3.4_PCS,
+           ltmle_sens1_results_w8.9_MCS,   ltmle_sens1_results_w8.9_PCS,
+           ltmle_sens1_results_w12.13_MCS, ltmle_sens1_results_w12.13_PCS,
+           comparison_w3.4_MCS,            comparison_w3.4_PCS,
+           comparison_w8.9_MCS,            comparison_w8.9_PCS,
+           comparison_w12.13_MCS,          comparison_w12.13_PCS,
+           cate_results_w3.4_MCS,          cate_results_w3.4_PCS,
+           cate_results_w8.9_MCS,          cate_results_w8.9_PCS,
+           cate_results_w12.13_MCS,        cate_results_w12.13_PCS),
+         store = tar_store)
+
+# Named "<scale>_<window>" for bind_scales(); mget() stops on a name not loaded above.
+ids <- expand_grid(window = names(window_labels), scale = scales)
+read_windows <- \(stem) setNames(mget(paste(stem, ids$window, ids$scale, sep = "_"), inherits = TRUE),
+                                 paste(ids$scale, ids$window, sep = "_"))
+
+ltmle_results       <- read_windows("ltmle_results")
+ltmle_sens1_results <- read_windows("ltmle_sens1_results")
+comparison          <- read_windows("comparison")
+cate_results        <- read_windows("cate_results")
+
+# Tables and plots match regimes by label: stop if pipeline labels drift.
+stopifnot(map_lgl(ltmle_results, \(x) setequal(x$estimand, c(regimes, contrasts))))
+
+# Stack a per-scale list into one tibble.
+bind_scales <- function(x, f = identity) {
+  bind_rows(map(x, f), .id = "id") |>
+    separate_wider_delim(id, delim = "_", names = c("scale", "wave")) |>
+    mutate(scale = factor(scale, levels = scales), wave = factor(wave, levels = names(window_labels)))
+}
+```
+
+# Fit LTMLE
+We fit a two-time-point LTMLE with `ltmle::ltmleMSM()`. The outcome and exposure models use a SuperLearner ensemble library (@tbl-sl).
+
+| Learner                | Settings                                                                                  |
+|------------------------|-------------------------------------------------------------------------------------------|
+| Mean                   | Intercept only (benchmark)                                                                |
+| GLM                    | Main effects                                                                              |
+| Polynomial regression  | Main effects plus squares (degree 2) or squares and cubes (degree 3) of the standardised continuous covariates |
+| GAM                    | Smoothing splines with 2 degrees of freedom for covariates with more than 4 distinct values |
+| Neural network         | One hidden layer of 50 units, weight decay 0.02, 200 iterations, best of 2 random starts, standardised inputs |
+| Random forest          | 500 trees, minimum node size 20                                                           |
+| XGBoost                | 1,000 trees, maximum depth 4, learning rate 0.1, minimum 10 observations per node         |
+
+: SuperLearner library for the LTMLE outcome and exposure models and the DR-learner nuisance models. Learners are combined by 5-fold cross-validation. {#tbl-sl}
+
+The cumulative probability of following each regime is bounded below at 0.001. Standard errors come from the influence curve. Estimates are pooled across imputations with Rubin's rules.
+
+The table reports each regime's counterfactual mean (`mean`) and its contrast with `never` (`ate`), in points on the scale named in each row.
+
+```{r fit-ltmle}
+#| output: true
+#| column: screen-inset
+main_results <- bind_scales(ltmle_results)
+waves <- levels(main_results$wave)
+
+main_results |>
+  pivot_wider(names_from  = wave,
+              values_from = c(effect, se, ll, ul),
+              names_vary  = "slowest") |>
+  knitr::kable(
+    digits    = 3,
+    col.names = c("Scale", "Estimand", "Type",
+                  rep(c("Effect", "SE", "LL", "UL"), length(waves))),
+    caption   = "LTMLE estimates by SF-12 scale"
+  ) |>
+  kableExtra::add_header_above(c(" " = 3, setNames(rep(4, length(waves)), window_labels[waves])))
+```
+
+# Sensitivity analysis: g-formula
+We fit a g-formula model with multiple imputation (`gFormulaMI`) under the same four regimes, with the same confounders and imputation model. The following tables compare the counterfactual means and the contrasts with `never` estimated with LTMLE and with g-formula MI.
+
+## Counterfactual means
+```{r fit-sensitivity}
+#| output: true
+#| column: screen-inset
+# One row per scale x window x method x regime, reused by the plot below.
+means_long <- bind_scales(comparison, \(x) x$marginal) |>
+  pivot_longer(
+    -c(wave, scale, intervention),
+    names_to = c("method", ".value"),
+    names_pattern = "(.*)_(.*)"
+  ) |>
+  mutate(method = factor(method,
+                         levels = c("tmle", "mi"),
+                         labels = c("LTMLE", "G-Formula MI")),
+         intervention = factor(intervention, levels = regimes))
+waves <- levels(means_long$wave)
+
+means_long |>
+  arrange(scale, method, intervention) |>
+  pivot_wider(names_from  = wave,
+              values_from = c(effect, se, ll, ul),
+              names_vary  = "slowest") |>
+  knitr::kable(
+    digits    = 3,
+    col.names = c("Scale", "Regime", "Method",
+                  rep(c("Effect", "SE", "LL", "UL"), length(waves))),
+    caption   = "Counterfactual mean SF-12 score under each regime: LTMLE vs g-formula MI, by SF-12 scale."
+  ) |>
+  kableExtra::add_header_above(c(" " = 3, setNames(rep(4, length(waves)), window_labels[waves])))
+```
+
+## Contrasts with `never`
+```{r fit-sensitivity-ate}
+#| output: true
+#| column: screen-inset
+# One row per scale x window x method x contrast, reused by the plot below.
+ate_long <- bind_scales(comparison, \(x) x$ate) |>
+  pivot_longer(
+    -c(wave, scale, estimand),
+    names_to = c("method", ".value"),
+    names_pattern = "(.*)_(.*)"
+  ) |>
+  mutate(method = factor(method,
+                         levels = c("tmle", "mi"),
+                         labels = c("LTMLE", "G-Formula MI")),
+         estimand = factor(estimand, levels = contrasts))
+waves <- levels(ate_long$wave)
+
+ate_long |>
+  arrange(scale, method, estimand) |>
+  pivot_wider(names_from  = wave,
+              values_from = c(effect, se, ll, ul),
+              names_vary  = "slowest") |>
+  knitr::kable(
+    digits    = 3,
+    col.names = c("Scale", "Contrast", "Method",
+                  rep(c("Effect", "SE", "LL", "UL"), length(waves))),
+    caption   = "Contrast of each regime with never (ATE): LTMLE vs g-formula MI, by SF-12 scale."
+  ) |>
+  kableExtra::add_header_above(c(" " = 3, setNames(rep(4, length(waves)), window_labels[waves])))
+```
+
+# Sensitivity 2: LTMLE with a stricter bound on g
+We refit the LTMLE with the cumulative probability of each regime bounded below at 0.025 instead of 0.001 to test robustness against potential positivity violations.
+
+```{r fit-ltmle-gbound}
+#| output: true
+#| column: screen-inset
+sens1_results <- bind_scales(ltmle_sens1_results)
+waves <- levels(sens1_results$wave)
+
+sens1_results |>
+  pivot_wider(names_from  = wave,
+              values_from = c(effect, se, ll, ul),
+              names_vary  = "slowest") |>
+  knitr::kable(
+    digits    = 3,
+    col.names = c("Scale", "Estimand", "Type",
+                  rep(c("Effect", "SE", "LL", "UL"), length(waves))),
+    caption   = "LTMLE estimates by SF-12 scale, with the cumulative probability of each regime bounded below at 0.025."
+  ) |>
+  kableExtra::add_header_above(c(" " = 3, setNames(rep(4, length(waves)), window_labels[waves])))
+```
+
+```{r plot-helpers}
+#| include: false
+# One plot per window, in one row (waves 3–4, 8–9, 12–13). `build(w)` returns the
+# ggplot for window `w`; every panel gets the same x-range so the windows are
+# comparable. Legends are dropped because the y-axis already names each group.
+plot_by_wave <- function(build, xlim) {
+  plots <- imap(window_labels, \(title, w) build(w) +
+                  coord_cartesian(xlim = xlim) +
+                  labs(title = title) +
+                  theme(legend.position = "none"))
+  cowplot::plot_grid(plotlist = plots, nrow = 1, align = "h", axis = "tb")
+}
+```
+
+
+# Graphs
+## Counterfactual means
+Population mean SF-12 score under each regime, for both component summaries.
+```{r plot-ltmle-means}
+#| output: true
+#| include: true
+#| eval: true
+#| column: screen-inset
+#| fig-cap: "Counterfactual mean SF-12 mental (MCS) and physical (PCS) component summaries under each financial distress regime (95% CI), by window (waves 3–4, 8–9 and 12–13). The first row corresponds to results from the LTMLE model, whereas the second row corresponds to the g-formula model."
+#| fig-width: 14
+#| fig-height: 5
+#| fig-dpi: 96
+#| out-width: 75%
+
+results_comparison_marginal <- plot_by_wave(
+  \(w) means_long |>
+    filter(wave == w) |>
+    ggplot(aes(x = effect, y = intervention,
+               colour = intervention,
+               xmin = ll, xmax = ul)) +
+    theme_bw() +
+    geom_point(size = 2.5) +
+    geom_errorbar(orientation = "y", width = 0.3) +
+    scale_colour_brewer(palette = "Set1",
+                        name = "Regime",
+                        guide = "legend") +
+    labs(x = "Mean SF-12 score (95% CI)", y = NULL) +
+    facet_grid(method ~ scale, scales = "fixed") +
+    theme(panel.grid.minor = element_blank()),
+  xlim = range(means_long$ll, means_long$ul)
+)
+
+print(results_comparison_marginal)
+
+ggsave(
+  filename = here::here("outputs", "figs", "ltmle_comparison_means.png"),
+  plot     = results_comparison_marginal,
+  width = 14, height = 5, dpi = 300
+)
+```
+
+
+## Contrasts with `never`
+```{r plot-ltmle-ate}
+#| output: true
+#| include: true
+#| eval: true
+#| column: screen-inset
+#| fig-cap: "Average treatment effect of each financial distress regime with never being distressed, for the SF-12 mental (MCS) and physical (PCS) component summaries (95% CI), by window (waves 3–4, 8–9 and 12–13). The first row corresponds to results from the LTMLE model, whereas the second row corresponds to the g-formula model."
+#| fig-width: 14
+#| fig-height: 4.5
+#| fig-dpi: 96
+#| out-width: 75%
+
+results_comparison_ate <- plot_by_wave(
+  \(w) ate_long |>
+    filter(wave == w) |>
+    ggplot(aes(x = effect, y = estimand,
+               colour = estimand,
+               xmin = ll, xmax = ul)) +
+    theme_bw() +
+    geom_vline(xintercept = 0, linetype = "dotted", colour = "grey60") +
+    geom_point(size = 2.5) +
+    geom_errorbar(orientation = "y", width = 0.3) +
+    scale_colour_brewer(palette = "Set1",
+                        name = "Contrast",
+                        guide = "legend") +
+    labs(x = "Causal mean difference in SF-12 score (95% CI)
+  (Reference: never distressed)", y = NULL) +
+    facet_grid(method ~ scale, scales = "fixed") +
+    theme(panel.grid.minor = element_blank()),
+  xlim = range(0, ate_long$ll, ate_long$ul)
+)
+
+print(results_comparison_ate)
+
+ggsave(
+  filename = here::here("outputs", "figs", "ltmle_comparison_ate.png"),
+  plot     = results_comparison_ate,
+  width = 14, height = 4.5, dpi = 300
+)
+```
+
+
+
+# Secondary analysis: effect measure modification by intersectional stratum (DR-learner)
+
+The marginal LTMLE above gives population-average effects. This section asks *for whom* the effect differs: additive-scale effect measure modification by each social identity. The *GATE* (group average treatment effect) was estimated, contrasting the effect of each trajectory and comparing such effect with `never`, within the 4 strata $j$ (sex × ethnicity). The estimator was the DR-learner from [**Chernozhukov et al. 2022**](https://causalml-book.org/chapters/CausalML_book_2022.pdf):
+
+$$\mu_j(\bar a) = E[\,Y^{\bar a} \mid S = j\,], \qquad GATE = E[\,Y^{\text{never}} - Y^{\bar a} \mid S = j\,]$$
+
+for $\bar a \in \{\text{never}, \text{before}, \text{now}, \text{permanent}\}$ (marginal means) and $\bar a \in \{\text{before}, \text{now}, \text{permanent}\}$ (GATE). As in the LTMLE contrasts, a negative $\Delta_j$ is a reduction in SF-12 points.
+
+For each regime we build one sequential doubly robust pseudo-outcome per person ([**Bang & Robins 2005**](doi.org/10.1111/j.1541-0420.2005.00377.x)), from out-of-fold SuperLearner predictions. The pseudo-outcomes within stratum were averaged using influence-curve standard errors, and the estimates were pooled across imputations with Rubin's rules.
+
+## Effects by stratum
+
+```{r cate-means-table}
+#| output: true
+#| column: screen-inset
+gate  <- bind_scales(cate_results, \(x) x$gate)
+waves <- levels(gate$wave)
+
+# One row per estimand x stratum; the window x scale blocks line up with the spanners.
+cate_wide <- function(type_, levels_, caption) {
+  gate |>
+    filter(type == type_) |>
+    mutate(estimand     = factor(estimand, levels = levels_),
+           strata_label = as.character(strata_label)) |>
+    select(scale, wave, estimand, strata_id, strata_label, effect, ll, ul) |>
+    # names_sort orders the blocks by factor level (wave, then scale) so they line up with the spanners.
+    pivot_wider(names_from  = c(wave, scale),
+                values_from = c(effect, ll, ul),
+                names_vary  = "slowest",
+                names_sort  = TRUE) |>
+    arrange(estimand, strata_id) |>
+    select(-strata_id) |>
+    mutate(estimand = as.character(estimand)) |>
+    knitr::kable(
+      digits    = 2,
+      col.names = c("Estimand", "Stratum (sex:ethnicity)",
+                    rep(c("Effect", "LL", "UL"), length(waves) * length(scales))),
+      caption   = caption
+    ) |>
+    kableExtra::add_header_above(c(" " = 2, setNames(rep(3, length(waves) * length(scales)), rep(scales, length(waves))))) |>
+    kableExtra::add_header_above(c(" " = 2, setNames(rep(3 * length(scales), length(waves)), window_labels[waves])))
+}
+
+cate_wide("mean", regimes,
+          "Stratum-specific counterfactual mean SF-12 score under each regime by SF-12 scale, pooled across imputations with Rubin's rules")
+```
+
+```{r cate-table}
+#| output: true
+#| column: screen-inset
+cate_wide("ate", contrasts,
+          "Stratum-specific contrasts with never (negative = SF-12 points lost) by SF-12 scale, pooled across imputations with Rubin's rules")
+```
+
+## Caterpillar plot
+
+```{r plot-cate-caterpillar}
+#| output: true
+#| include: true
+#| eval: true
+#| column: screen-inset
+#| fig-cap: "Stratum-specific contrasts (GATE) of each financial distress regime, for the SF-12 mental (MCS) and physical (PCS) component summaries (95% CI), by analytic window (waves 3–4, 8–9 and 12–13). Negative values are SF-12 points lost relative to never being distressed. Dashed lines are that scale's and window's marginal LTMLE contrast, and shaded bands its 95% CI."
+#| fig-width: 14
+#| fig-height: 8
+#| fig-dpi: 96
+#| out-width: 75%
+
+# One stratum order for every window (sorted by the index window's MCS effect),
+# so the rows line up across the three panels.
+gate_ate <- gate |>
+  filter(type == "ate") |>
+  mutate(estimand = factor(estimand, levels = contrasts))
+
+strata_order <- gate_ate |>
+  filter(scale == "MCS", wave == "w8.9", estimand == "permanent - never") |>
+  arrange(effect) |>
+  pull(strata_label) |>
+  as.character()
+strata_order <- unique(c(strata_order, setdiff(as.character(gate_ate$strata_label), strata_order)))
+
+ref_ate <- bind_scales(ltmle_results) |>
+  filter(type == "ate") |>
+  transmute(scale, wave, estimand = factor(estimand, levels = contrasts), ref = effect, ll, ul)
+
+cate_caterpillar <- plot_by_wave(
+  \(w) gate_ate |>
+    filter(wave == w) |>
+    mutate(strata_label = factor(as.character(strata_label), levels = strata_order)) |>
+    ggplot(aes(x = effect, y = strata_label)) +
+    theme_bw() +
+    # Marginal LTMLE 95% CI as a full-height band, drawn first so strata sit on top of it.
+    geom_rect(data = filter(ref_ate, wave == w), aes(xmin = ll, xmax = ul, fill = estimand),
+              ymin = -Inf, ymax = Inf, alpha = 0.15, inherit.aes = FALSE) +
+    geom_vline(xintercept = 0, linetype = "dotted", colour = "grey60") +
+    geom_vline(data = filter(ref_ate, wave == w), aes(xintercept = ref, colour = estimand),
+               linetype = "dashed") +
+    geom_pointrange(aes(xmin = ll, xmax = ul, colour = estimand), size = 0.4) +
+    # drop = FALSE keeps each contrast's colour fixed across panels, matching the contrast plot.
+    scale_colour_brewer(palette = "Set1", drop = FALSE, aesthetics = c("colour", "fill")) +
+    scale_x_continuous(breaks = c(-15,-10, -5, 0)) +
+    labs(x = "Difference in SF-12 points\nfrom never distressed (95% CI)",
+         y = NULL) +
+    facet_grid(estimand ~ scale) +
+    theme(panel.grid.minor = element_blank()),
+  xlim = range(0, gate_ate$ll, gate_ate$ul, ref_ate$ll, ref_ate$ul, na.rm = TRUE)
+)
+
+print(cate_caterpillar)
+
+ggsave(
+  filename = here::here("outputs", "figs", "ltmle_cate_caterpillar.png"),
+  plot     = cate_caterpillar,
+  width = 16, height = 10, dpi = 300
+)
+```

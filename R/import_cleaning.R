@@ -26,8 +26,8 @@ import_data <- function(force = FALSE) {
     # wave-prefixed names; pidp has no prefix
     wave_vars <- setdiff(vars_indall, "pidp")
     cols <- c("pidp", paste0(w, "_", c(wave_vars)))
-
-    dt <- read_dta(paste0(ukhls_raw, "/", w, "_indall.dta"), col_select = all_of(cols)) |> 
+    # haven decodes pre-Stata-14 files as Windows-1252, encoding = latin1 prevents mismatch between labels characters (which will be removed by zap_labels anyway)
+    dt <- read_dta(paste0(ukhls_raw, "/", w, "_indall.dta"), encoding = "latin1", col_select = all_of(cols)) |> 
       zap_labels() |> 
       as.data.table()
 
