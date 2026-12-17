@@ -111,7 +111,7 @@ sl_cv_control <- list(V = 5L,
 ## (DR-learner) nuisances. SL.poly2/3 and SL.*.ltmle are the custom wrappers in
 ## R/sl_wrappers.R.
 sl_libs <- c("SL.mean", "SL.glm", "SL.poly2", "SL.poly3", "SL.gam",
-             "SL.nnet.ltmle", "SL.rf.ltmle", "SL.xgboost.ltmle")
+             "SL.nnet.ltmle", "SL.rf.ltmle")
 
 # ------------------------------- DAG -----------------------------------
 # ---- Static branching: one copy of these targets per specs row ----
