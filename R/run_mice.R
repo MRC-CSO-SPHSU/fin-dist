@@ -1,6 +1,5 @@
-# Congeniality guard for the interaction terms run_mice() adds. If mice drops one
-# for collinearity, it records the fact in loggedEvents and carries on silently:
-# the very attenuation those terms exist to prevent.
+# Congeniality guard for the interaction terms run_mice() adds. Includes a guard against collinearity
+# if mice drops the effect modification terms.
 assert_congenial_terms <- function(mids, a_col, y_col) {
   keys <- c(a_col, y_col)  # before any early return, so a missing argument errors
 
@@ -66,9 +65,10 @@ run_mice <- function(wide_data, m = 10, maxit = 10, seed = 20260522,
   method_list[matched] <- methods_by_group[group[matched]]
 
   # ---- Congenial imputation model (design 8) -------------------------------
-  # Downstream analyses let the effect differ by levels of S = sex x race x hiqual,
-  # so the imputation model must include S too. Otherwise imputed values are drawn
-  # under effect homogeneity, biasing GATE estimates towards the null.
+  # Downstream analyses let the effect differ by levels of S = sex or race or hiqual, and their 
+  # combinations (sex:race:hiqual),so the imputation model must include S too. 
+  # Otherwise imputed values are drawn under effect homogeneity, biasing GATE estimates towards the null.
+  # Currently the pipeline only covers for individual vectors of these variables.
 
   # Final-wave outcome; earlier-wave SF-12 columns are auxiliaries.
   y_all <- grep(paste0("^sf12", tolower(outcome), "_dv_\\d+$"), names(wide_data), value = TRUE)
