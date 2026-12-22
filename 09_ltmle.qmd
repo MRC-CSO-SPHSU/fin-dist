@@ -434,11 +434,11 @@ ggsave(
 
 # Secondary analysis: effect measure modification by sex, ethnicity and education (DR-learner)
 
-The marginal LTMLE above gives population-average effects. This section asks *for whom* the effect differs: additive-scale effect measure modification by each social identity, one at a time. The *GATE* (group average treatment effect) was estimated, contrasting the effect of each trajectory and comparing such effect with `never`, within each level $v$ of a modifier $V$ (sex, ethnicity or education). The other two modifiers are averaged over, not held fixed. The estimator was the DR-learner from [**Chernozhukov et al. 2022**](https://causalml-book.org/chapters/CausalML_book_2022.pdf):
+The marginal LTMLE above gives population-average effects. This section asks *for whom* the effect differs: additive-scale effect measure modification by each social identity, one at a time. The *CATE* (conditional average treatment effect) was estimated, contrasting the effect of each trajectory and comparing such effect with `never`, within each level $v$ of a modifier $V$ (sex, ethnicity or education). The other two modifiers are averaged over, not held fixed. The estimator was the DR-learner from [**Chernozhukov et al. 2022**](https://causalml-book.org/chapters/CausalML_book_2022.pdf):
 
 $$\mu_v(\bar a) = E[\,Y^{\bar a} \mid V = v\,], \qquad \Delta_v(\bar a) = E[\,Y^{\bar a} - Y^{\text{never}} \mid V = v\,]$$
 
-for $\bar a \in \{\text{never}, \text{before}, \text{now}, \text{permanent}\}$ (marginal means) and $\bar a \in \{\text{before}, \text{now}, \text{permanent}\}$ (GATE, $\Delta_v$). As in the LTMLE contrasts, a negative $\Delta_v$ is a reduction in SF-12 points.
+for $\bar a \in \{\text{never}, \text{before}, \text{now}, \text{permanent}\}$ (marginal means) and $\bar a \in \{\text{before}, \text{now}, \text{permanent}\}$ (CATE, $\Delta_v$). As in the LTMLE contrasts, a negative $\Delta_v$ is a reduction in SF-12 points.
 
 For each regime we build one sequential doubly robust pseudo-outcome per person ([**Bang & Robins 2005**](https://doi.org/10.1111/j.1541-0420.2005.00377.x)), from out-of-fold SuperLearner predictions. They do not depend on the modifier, so the same pseudo-outcomes serve all three. The pseudo-outcomes within each level were averaged using influence-curve standard errors, and the estimates were pooled across imputations with Rubin's rules.
 
