@@ -396,8 +396,9 @@ test_that("stratum_estimates gives level means with var(IC)/n, the HC0 sandwich"
   D <- cbind(never = rnorm(n, 50, 5), `now - never` = rnorm(n, -3, 8))
   out <- stratum_estimates(D, s)
 
-  expect_named(out, c("level", "estimand", "estimate", "variance"))
+  expect_named(out, c("level", "estimand", "estimate", "variance", "n_j"))
   expect_equal(out$level, rep(lv, each = 2))
+  expect_equal(out$n_j, rep(tabulate(s), each = 2))
   expect_equal(out$estimand, rep(colnames(D), times = 3))
   purrr::walk(seq_len(nrow(out)), \(i) {
     j  <- s == out$level[i]
@@ -639,10 +640,9 @@ make_toy_2wave_df <- function(n_per_cell = 400, seed = 1, het = 0) {
   )]
   data.table::setcolorder(d, wide_cols_mcs)
 
-  y_reg <- purrr::map(toy_regimes, \(r) mu_y(r[1], r[2]))
-  y_dif <- purrr::map(y_reg[-1], \(y) y - y_reg[[1]])
-  names(y_dif) <- paste(names(y_dif), "-", names(y_reg)[1])
-  y_est <- c(y_reg, y_dif)
+  y <- do.call(cbind, purrr::map(toy_regimes, \(r) mu_y(r[1], r[2])))
+  y <- cbind(y, y[, -1] - y[, 1])
+  colnames(y) <- ltmle_estimands
 
   lagged <- grep("lagged", wide_cols_mcs, value = TRUE)
   purrr::iwalk(list(
@@ -656,11 +656,10 @@ make_toy_2wave_df <- function(n_per_cell = 400, seed = 1, het = 0) {
     intermediate_vars = setdiff(wide_cols_mcs[-(1:4)], lagged),
     exposure_vars     = c("econ_dist_bin_0", "econ_dist_bin_1"),
     truth             = purrr::map_dbl(toy_regimes, \(r) mean(mu_y(r[1], r[2]))),
-    truth_by_level    = data.table::rbindlist(purrr::map(toy_modifiers, \(col) data.table::data.table(
-      level    = rep(as.character(d[[col]]), length(y_est)),
-      estimand = rep(names(y_est), each = n),
-      y        = unlist(y_est, use.names = FALSE)
-    )[, .(truth = mean(y)), by = .(level, estimand)]), idcol = "modifier")
+    truth_by_level    = data.table::rbindlist(purrr::map(toy_modifiers, \(col) data.table::melt(
+      data.table::data.table(level = as.character(d[[col]]), y), id.vars = "level",
+      variable.name = "estimand", variable.factor = FALSE
+    )[, .(truth = mean(value)), by = .(level, estimand)]), idcol = "modifier")
   ), \(v, k) data.table::setattr(d, k, v))
   d
 }
@@ -1098,7 +1097,7 @@ test_that("pool_cate pools gate and overall with Rubin and keeps diag as a check
   gate_tab <- \(i, lv, est) data.table::data.table(
     imp = i, modifier = "sex", level = rep(lv, each = 2),
     estimand = rep(c("never", "now - never"), length(lv)), type = rep(c("mean", "ate"), length(lv)),
-    estimate = est, variance = rep(c(0.04, 0.09), length(lv)))
+    estimate = est, variance = rep(c(0.04, 0.09), length(lv)), n_j = 100L)
   overall_tab <- \(i, est) data.table::data.table(
     imp = i, estimand = c("never", "now - never"), type = c("mean", "ate"),
     estimate = est, variance = c(0.01, 0.02))
@@ -1133,82 +1132,77 @@ test_that("pool_cate pools gate and overall with Rubin and keeps diag as a check
 })
 
 ### level_tests: Welch t-tests and Welch ANOVA between the levels of a modifier
-# estimate_cate()-shaped results from score matrices Ds (one per imputation) and one
-# factor per modifier.
-make_level_cate_one <- function(Ds, V, stratum_estimates) {
-  purrr::map(seq_along(Ds), \(i) list(
-    gate = data.table::rbindlist(purrr::map(V, \(v) stratum_estimates(Ds[[i]], v)),
-                                 idcol = "modifier")[, `:=`(imp = i, type = "ate")],
-    diag = data.table::rbindlist(purrr::map(V, \(v) data.table::data.table(
-      level = levels(v), n_j = tabulate(v))), idcol = "modifier")))
-}
-make_level_toy <- function(n, seed) {
-  set.seed(seed)
-  V <- list(sex       = factor(sample(c("Female", "Male"), n, TRUE)),
-            ethnicity = factor(sample(c("White", "Non.white"), n, TRUE, c(0.8, 0.2)),
-                               levels = c("White", "Non.white")),
-            education = factor(sample(c("High", "Medium", "Low"), n, TRUE, c(0.4, 0.45, 0.15)),
-                               levels = c("High", "Medium", "Low")))
-  # unequal variances and a small effect of education, so Welch and pooled-variance tests differ
-  D <- (matrix(rnorm(3 * n), n) * c(5, 7, 10)[as.integer(V$education)]) +
-    c(0, 0.5, 1.2)[as.integer(V$education)]
-  colnames(D) <- c("before - never", "now - never", "permanent - never")
-  list(V = V, D = D)
-}
+# 36 people and six imputations of their three contrasts. Small levels with unequal
+# variances, so Welch's df and correction term are far from negligible.
+toy_V <- list(sex       = factor(rep_len(c("Female", "Male"), 36)),
+              ethnicity = factor(rep(c("White", "Non.white"), c(25, 11)), levels = c("White", "Non.white")),
+              education = factor(rep_len(c("High", "High", "Medium", "High", "Medium", "Low"), 36),
+                                 levels = c("High", "Medium", "Low")))
+toy_scores <- withr::with_seed(4, purrr::map(1:6, \(i) matrix(
+  rnorm(108, c(0, 2, 5)[toy_V$education], c(2, 4, 7)[toy_V$education]), 36,
+  dimnames = list(NULL, ltmle_estimands[5:7]))))
+# estimate_cate()-shaped results, the influence-curve variance rescaled to t.test()'s s^2 / n_j
+make_level_cate_one <- \(Ds) purrr::imap(Ds, \(D, i) list(gate = data.table::rbindlist(
+  purrr::map(toy_V, \(v) stratum_estimates(D, v)), idcol = "modifier")[
+    , `:=`(imp = i, type = "ate", variance = variance * 35 / 36 * n_j / (n_j - 1))]))
+# Rubin's rules shrink a complete-data df even without between-imputation variance
+shrink_df <- \(nu) nu * (nu + 1) / (nu + 3)
 
-test_that("level_tests matches t.test and oneway.test when every imputation is the same", {
+test_that("level_tests pools t.test() for every pair of levels", {
   source(here::here("R", "meta_learner.R"))
   source(here::here("R", "level_tests.R"))
-  toy <- make_level_toy(4000, seed = 4)
-  # 5 imputations: the ANOVA's pooled df is undefined below 4
-  out <- level_tests(make_level_cate_one(rep(list(toy$D), 5), toy$V, stratum_estimates))
-
-  expect_named(out, c("modifier", "estimand", "comparison", "test", "effect", "ll", "ul",
-                      "statistic", "df1", "df2", "p", "p_adj"))
-  # 3 contrasts x (sex 1 + ethnicity 1 + education ANOVA 1 + education pairs 3)
-  expect_equal(nrow(out), 18L)
+  out <- level_tests(make_level_cate_one(toy_scores))[test == "Welch t"]
   expect_equal(out[estimand == "now - never", comparison],
-               c("Any difference", "Male - Female", "Non.white - White",
-                 "Medium - High", "Low - High", "Low - Medium"))
-
-  # the influence-curve variance is s^2/n_v up to a factor of about 1 + 1/n_v
-  d <- toy$D[, "now - never"]
-  purrr::pwalk(out[estimand == "now - never" & test == "Welch t"], \(modifier, comparison, effect, ll, ul, statistic, df2, p, ...) {
-    v  <- toy$V[[modifier]]
+               c("Male - Female", "Non.white - White", "Medium - High", "Low - High", "Low - Medium"))
+  purrr::pwalk(out, \(modifier, estimand, comparison, effect, ll, ul, statistic, df2, p, ...) {
     lv <- strsplit(comparison, " - ", fixed = TRUE)[[1]]
-    tt <- stats::t.test(d[v == lv[1]], d[v == lv[2]])
-    expect_equal(effect, unname(tt$estimate[1] - tt$estimate[2]))
-    expect_equal(c(statistic, df2, p), unname(c(tt$statistic, tt$parameter, tt$p.value)), tolerance = 0.01)
-    expect_equal(c(ll, ul), as.numeric(tt$conf.int), tolerance = 0.01)
+    v  <- toy_V[[modifier]]
+    tt <- purrr::map(toy_scores, \(D) stats::t.test(D[v == lv[1], estimand], D[v == lv[2], estimand]))
+    q  <- purrr::map_dbl(tt, \(x) -diff(x$estimate))
+    b  <- 7 / 6 * stats::var(q)
+    t  <- mean(purrr::map_dbl(tt, "stderr")^2) + b
+    df <- 1 / ((b / t)^2 / 5 + 1 / ((1 - b / t) * shrink_df(mean(purrr::map_dbl(tt, "parameter")))))
+    expect_equal(c(effect, statistic, df2), c(mean(q), mean(q) / sqrt(t), df))
+    expect_equal(p, 2 * stats::pt(-abs(statistic), df))
+    expect_equal(c(ll, ul), mean(q) + c(-1, 1) * stats::qt(0.975, df) * sqrt(t))
   })
-  ow <- stats::oneway.test(d ~ toy$V$education)
-  an <- out[estimand == "now - never" & test == "Welch ANOVA"]
-  expect_equal(an$df1, 2)
-  expect_equal(c(an$statistic, an$df2, an$p), unname(c(ow$statistic, ow$parameter[2], ow$p.value)), tolerance = 0.01)
 })
 
-test_that("level_tests adjusts the 18 tests together and survives a level missing from one imputation", {
+test_that("level_tests pools oneway.test(), adjusts the 18 tests together and survives a missing level", {
   source(here::here("R", "meta_learner.R"))
   source(here::here("R", "level_tests.R"))
-  toy <- make_level_toy(600, seed = 8)
-  Ds  <- purrr::map(1:4, \(i) toy$D + rnorm(length(toy$D), 0, 2))
-  one <- make_level_cate_one(Ds, toy$V, stratum_estimates)
+  one <- make_level_cate_one(toy_scores)
   out <- level_tests(one)
-
-  tt <- out[test == "Welch t"]
-  expect_equal(tt$ll > 0 | tt$ul < 0, tt$p < 0.05)
+  expect_equal(nrow(out), 18L)
   expect_equal(out$p_adj, stats::p.adjust(out$p, "BH"))
-  expect_equal(level_tests(one, p_adjust = "bonferroni")$p_adj, pmin(1, 18 * out$p))
-  # real between-imputation variance lowers the df below the complete-data Welch df
-  same <- level_tests(make_level_cate_one(rep(Ds[1], 4), toy$V, stratum_estimates))
-  expect_true(all(out$df2 < same$df2))
+  expect_equal(level_tests(one, "bonferroni")$p_adj, pmin(1, 18 * out$p))
 
-  one[[2]] <- purrr::map(one[[2]], \(x) x[!level %in% c("Male", "Low")])
-  gap <- expect_no_warning(level_tests(one))
-  expect_equal(gap$comparison, out$comparison)
-  expect_false(anyNA(gap$p))
-  # untouched pairs are untouched
-  expect_equal(gap[comparison == "Medium - High", p], out[comparison == "Medium - High", p])
+  # identical imputations give oneway.test() itself (1e-6: testConstraints() differentiates numerically)
+  same <- level_tests(make_level_cate_one(rep(toy_scores[1], 5)))
+  purrr::pwalk(same[test == "Welch ANOVA"], \(estimand, statistic, df1, df2, p, ...) {
+    ow <- stats::oneway.test(toy_scores[[1]][, estimand] ~ toy_V$education)
+    expect_equal(c(statistic, df1, df2), unname(c(ow$statistic, 2, shrink_df(ow$parameter[2]))), tolerance = 1e-6)
+    expect_equal(p, stats::pf(statistic, 2, df2, lower.tail = FALSE))
+  })
+  # different ones: q'Pq is the Wald statistic of the pooled level means, tr(PB) its relative
+  # increase in variance, and lambda comes back from the df of oneway.test()
+  y <- purrr::map(toy_scores, \(D) D[, "now - never"])
+  by_level <- \(f) do.call(rbind, purrr::map(y, \(d) tapply(d, toy_V$education, f)))
+  q <- by_level(mean)
+  w <- 1 / colMeans(by_level(\(d) stats::var(d) / length(d)))
+  P <- diag(w) - tcrossprod(w) / sum(w)
+  lambda <- mean(purrr::map_dbl(y, \(d) 8 / 3 / stats::oneway.test(d ~ toy_V$education)$parameter[2]))
+  expect_equal(out[test == "Welch ANOVA" & estimand == "now - never", statistic],
+               sum(P * tcrossprod(colMeans(q))) / (2 + 7 / 6 * sum(P * stats::cov(q))) / (1 + lambda / 4),
+               tolerance = 1e-6)
+
+  # a test uses the imputations that have all its levels
+  gap <- one
+  gap[[2]] <- list(gate = one[[2]]$gate[!level %in% c("Male", "Low")])
+  gap <- expect_no_warning(level_tests(gap))
+  hit <- grepl("Any|Male|Low", out$comparison)
+  expect_equal(gap[hit, !"p_adj"], level_tests(one[-2])[hit, !"p_adj"])
+  expect_equal(gap[!hit, !"p_adj"], out[!hit, !"p_adj"])
 })
 
 test_that("toy pipeline: estimate_cate -> pool_cate on two imputations", {
@@ -1332,27 +1326,21 @@ test_that("make_toy_2wave_df keeps the pinned toy at het = 0 and adds level trut
                c(never = 51.4187601478786, before = 49.4570934812119,
                  now = 45.4187601478786, permanent = 42.4570934812119), tolerance = 1e-10)
   expect_equal(sum(d0$sf12mcs_dv_1), 29710.7993430944, tolerance = 1e-10)
-  d1 <- make_toy_2wave_df(n_per_cell = 50, het = 1)
-  tb <- attr(d1, "truth_by_level")
+  tb <- attr(make_toy_2wave_df(n_per_cell = 50, het = 1), "truth_by_level")
   expect_named(tb, c("modifier", "level", "estimand", "truth"))
   expect_equal(nrow(tb), 49L)
   expect_setequal(unique(tb$estimand), ltmle_estimands)
   expect_gt(diff(range(tb[estimand == "permanent - never", truth])), 2.5)
 
-  # het adds exactly its term to each level's truth (same seed, same noise): -3 * a1
-  # for men and 2 * a0 for low education, averaged over the people in the level
-  t0 <- attr(make_toy_2wave_df(n_per_cell = 50, het = 0), "truth_by_level")
-  share <- data.table::rbindlist(purrr::map(toy_modifiers, \(col) d1[, .(
-    male = mean(sex_dv_fact_base == "Male"), low = mean(hiqual_dv_fact_base == "Low")
-  ), by = .(level = as.character(get(col)))]), idcol = "modifier")
-  m <- merge(tb, t0, by = c("modifier", "level", "estimand"), suffixes = c("_1", "_0")) |>
-    merge(share, by = c("modifier", "level"))
-  # never has a = c(0, 0), so a contrast's term is its regime's term
-  a <- unname(toy_regimes[sub(" - never$", "", m$estimand)])
+  # het adds exactly its term to each level's truth (same seed, same noise): -3 * a1 for men
+  # and 2 * a0 for low education. Cells are balanced: 1/2 men and 1/3 low education elsewhere.
+  m <- merge(tb, attr(d0, "truth_by_level"), by = c("modifier", "level", "estimand"))
   expect_equal(nrow(m), 49L)
-  expect_equal(m$truth_1 - m$truth_0,
-               -3 * m$male * purrr::map_dbl(a, 2) + 2 * m$low * purrr::map_dbl(a, 1),
-               tolerance = 1e-10)
+  a <- unname(toy_regimes[sub(" - never$", "", m$estimand)])   # never is c(0, 0)
+  male <- ifelse(m$modifier == "sex", m$level == "Male", 1 / 2)
+  low  <- ifelse(m$modifier == "education", m$level == "Low", 1 / 3)
+  expect_equal(m$truth.x - m$truth.y,
+               -3 * male * purrr::map_dbl(a, 2) + 2 * low * purrr::map_dbl(a, 1), tolerance = 1e-10)
 })
 
 test_that("cate_nodes splits confounders like fit_ltmle_one and picks the outcome column", {
@@ -1383,9 +1371,9 @@ test_that("estimate_cate refuses stacked imputations and malformed arguments", {
   expect_error(estimate_cate(mids, 1, sl, "MCS", unname(toy_regimes), toy_cv), "regimes")
   expect_error(estimate_cate(mids, 1, sl, "MCS", list(never = c(0L, 2L)), toy_cv), "regimes")
   expect_error(estimate_cate(mids, 1, sl, "MCS", toy_regimes, list(5L, FALSE, TRUE)), "sl_cv_control")
-  # a modifier must be a baseline (W) column: age_dv_1 is measured after A0
-  expect_error(estimate_cate(mids, 1, sl, "MCS", toy_regimes, toy_cv, modifiers = c(age = "age_dv_1")), "modifiers must")
-  expect_error(estimate_cate(mids, 1, sl, "MCS", toy_regimes, toy_cv, modifiers = unname(toy_modifiers)), "modifiers must")
+  # age_dv_1 is measured after A0, so it is no baseline modifier
+  purrr::walk(list(c(age = "age_dv_1"), unname(toy_modifiers), c(sex = "sex_dv_fact_base", sex = "race_base")), \(v)
+    expect_error(estimate_cate(mids, 1, sl, "MCS", toy_regimes, toy_cv, modifiers = v), "modifiers must"))
 })
 
 test_that("estimate_cate recovers level means and differences on the two-wave toy", {
@@ -1399,7 +1387,7 @@ test_that("estimate_cate recovers level means and differences on the two-wave to
   res  <- estimate_cate(mids, 1, c("SL.mean", "SL.glm"), "MCS", toy_regimes, toy_cv, gbound = 0.001)
 
   expect_named(res, c("gate", "overall", "diag"))
-  expect_named(res$gate, c("imp", "modifier", "level", "estimand", "type", "estimate", "variance"))
+  expect_named(res$gate, c("imp", "modifier", "level", "estimand", "type", "estimate", "variance", "n_j"))
   expect_equal(nrow(res$gate), 49L)
   expect_equal(unique(res$gate$modifier), names(toy_modifiers))
   # levels in the data's factor order, not alphabetical
@@ -1411,11 +1399,12 @@ test_that("estimate_cate recovers level means and differences on the two-wave to
                            "pct_follow", "min_g", "median_g", "share_g_at_bound"))
   expect_equal(nrow(res$diag), 28L)
   expect_true(all(res$diag$min_g >= 0.001, na.rm = TRUE))
+  # followers of "before" had A0 = 1 and then A1 = 0
+  expect_equal(res$diag[modifier == "sex" & regime == "before", sum(n_follow)],
+               with(mice::complete(mids), sum(econ_dist_bin_0 == 1 & econ_dist_bin_1 == 0)))
 
   # for each modifier, the whole-sample estimate is the n_j-weighted mean of its levels, exactly
-  n_j <- unique(res$diag[, .(modifier, level, n_j)])
-  w   <- merge(res$gate, n_j, by = c("modifier", "level"))[
-    , .(est = sum(estimate * n_j) / sum(n_j)), by = .(modifier, estimand)]
+  w <- res$gate[, .(est = sum(estimate * n_j) / sum(n_j)), by = .(modifier, estimand)]
   expect_equal(nrow(w), 21L)
   expect_equal(w$est, res$overall$estimate[match(w$estimand, res$overall$estimand)], tolerance = 1e-10)
 
@@ -1473,6 +1462,7 @@ test_that("estimate_cate is doubly robust: either nuisance alone recovers the tr
   # max |z| cut-offs (overall, gate). 20-seed sweep on levels, correct code: g right
   # <= 2.73 / 3.37, Q right <= 4.40 / 4.39. Mutants: pi1 not cumulative and g0 arm
   # swap (g right) >= 2.75 / 7.24; Q2 fitted on A0 = a0 rows (Q right) >= 9.48 / 8.49.
+  # So the 2.6 (g right, overall) suits the pinned seed only; re-check it if the toy changes.
   cut <- list(SL.g_right = c(ov = 2.6, gate = 3.9), SL.q_right = c(ov = 6, gate = 6))
   purrr::walk(names(cut), \(lib) {
     r  <- estimate_cate(mids, 1, lib, "MCS", toy_regimes, toy_cv, gbound = 0.001)
