@@ -1,11 +1,10 @@
-# DR-learner for time-varying treatments by sex, race and education, one modifier
-# at a time: score primitives, then estimate_cate(), which fits the nuisances and
-# consumes them.
+# DR-learner for time-varying treatments, one effect modifier at a time: score
+# primitives, then estimate_cate(), which fits the nuisances and consumes them.
 
 # Lower bound on the cumulative regime probability. Overridable per run through `gbound`.
 CATE_EPS <- 0.01
 
-# Effect modifiers, each analysed on its own: output label = baseline (W) column.
+# Effect modifiers: output label = baseline (W) column.
 CATE_MODIFIERS <- c(sex       = "sex_dv_fact_base",
                     ethnicity = "race_base",
                     education = "hiqual_dv_fact_base")
@@ -38,20 +37,20 @@ seq_dr_pseudo_outcome <- function(r0, r1, Y, Q1, Q2, pi0, pi1) {
   Q1 + r0 / pi0 * (Q2 - Q1) + r1 / pi1 * (Y - Q2)
 }
 
-# Means of the columns of D (one estimand per column) within each level of one modifier
-# S, in factor-level order, with the influence-curve variance var(IC)/n,
-# IC_i = 1{S_i = j}(D_ik - theta_jk) / p_j.
+# Means of the columns of D (one estimand per column) by level of S, in factor order, with
+# the influence-curve variance var(IC)/n, IC_i = 1{S_i = j}(D_ik - theta_jk) / p_j.
 # Closed form: sum_j (D - theta_j)^2 * n / ((n - 1) * n_j^2).
 stratum_estimates <- function(D, level) {
   n <- nrow(D)
   stopifnot(length(level) == n)
   long <- data.table::data.table(
-    level    = rep(factor(level), times = ncol(D)),
+    level    = rep(level, times = ncol(D)),
     estimand = factor(rep(colnames(D), each = n), levels = colnames(D)),
     d        = as.vector(D)
   )
   long[, .(estimate = mean(d),
-           variance = sum((d - mean(d))^2) * n / ((n - 1) * .N^2)),
+           variance = sum((d - mean(d))^2) * n / ((n - 1) * .N^2),
+           n_j      = .N),
        keyby = .(level, estimand)][
          , `:=`(level = as.character(level), estimand = as.character(estimand))][]
 }
@@ -126,8 +125,7 @@ sl_honest_predict <- function(y, X, train, family, sl_libs, sl_cv_control, label
 
 # Sequential DR-learner for one imputed dataset: per level of each modifier and
 # overall, the mean SF-12 under each static regime c(A0, A1) and its difference with
-# the first (reference) regime. The nuisance fits and pseudo-outcomes do not depend
-# on the modifier, so one set of fits serves them all.
+# the first (reference) regime. One set of nuisance fits serves every modifier.
 estimate_cate <- function(wide_mids, imp_idx, sl_libs, outcome, regimes,
                           sl_cv_control, gbound = CATE_EPS, modifiers = CATE_MODIFIERS) {
   stopifnot(
@@ -200,7 +198,7 @@ estimate_cate <- function(wide_mids, imp_idx, sl_libs, outcome, regimes,
     imp  = as.integer(imp_idx),
     type = data.table::fifelse(estimand %in% names(regimes), "mean", "ate"))]
   gate     <- data.table::rbindlist(purrr::map(levels_by, estimates), idcol = "modifier")
-  overall  <- estimates(rep("overall", n))[, level := NULL]
+  overall  <- estimates(rep("overall", n))[, c("level", "n_j") := NULL]
   diag_tbl <- data.table::rbindlist(purrr::map(per_regime, "diag"), idcol = "regime")[
     , imp := as.integer(imp_idx)]
 

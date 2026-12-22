@@ -2,8 +2,7 @@
 # which does the pooling; diag is a per-level overlap check, not a pooled estimate.
 # A level can be absent from some imputations (imputed sex/race/hiqual can empty a sparse
 # level), so each level is pooled over the imputations that have it.
-# level_tests compares the levels of each modifier; p_adjust is any p.adjust() method.
-pool_cate <- function(cate_one, p_adjust = "BH") {
+pool_cate <- function(cate_one) {
   if (!is.null(cate_one$gate)) {
     stop("pool_cate() got a single estimate_cate() result, not a list of them -- ",
          "is the upstream target missing pattern = map(ltmle_imp_idx), iteration = \"list\"?",
@@ -27,7 +26,7 @@ pool_cate <- function(cate_one, p_adjust = "BH") {
                          by = c("modifier", "level", "estimand", "type")),
     overall = pool_ltmle(purrr::map(cate_one, "overall")),
     diag    = diag,
-    level_tests = level_tests(cate_one, p_adjust),
+    level_tests = level_tests(cate_one),
     m       = length(cate_one)
   )
 }
