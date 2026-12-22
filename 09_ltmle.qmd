@@ -440,7 +440,7 @@ $$\mu_v(\bar a) = E[\,Y^{\bar a} \mid V = v\,], \qquad \Delta_v(\bar a) = E[\,Y^
 
 for $\bar a \in \{\text{never}, \text{before}, \text{now}, \text{permanent}\}$ (marginal means) and $\bar a \in \{\text{before}, \text{now}, \text{permanent}\}$ (GATE, $\Delta_v$). As in the LTMLE contrasts, a negative $\Delta_v$ is a reduction in SF-12 points.
 
-For each regime we build one sequential doubly robust pseudo-outcome per person ([**Bang & Robins 2005**](doi.org/10.1111/j.1541-0420.2005.00377.x)), from out-of-fold SuperLearner predictions. They do not depend on the modifier, so the same pseudo-outcomes serve all three. The pseudo-outcomes within each level were averaged using influence-curve standard errors, and the estimates were pooled across imputations with Rubin's rules.
+For each regime we build one sequential doubly robust pseudo-outcome per person ([**Bang & Robins 2005**](https://doi.org/10.1111/j.1541-0420.2005.00377.x)), from out-of-fold SuperLearner predictions. They do not depend on the modifier, so the same pseudo-outcomes serve all three. The pseudo-outcomes within each level were averaged using influence-curve standard errors, and the estimates were pooled across imputations with Rubin's rules.
 
 ## Effects by level
 
@@ -491,8 +491,6 @@ cate_wide("ate", contrasts,
 
 ```{r plot-cate-levels}
 #| output: true
-#| include: true
-#| eval: true
 #| column: screen-inset
 #| fig-cap: "Average treatment effect of each financial distress regime with never being distressed, for the SF-12 mental (MCS) and physical (PCS) component summaries (95% CI), by window (waves 3–4, 8–9 and 12–13). The first row is the LTMLE estimate for the whole sample; the other rows are DR-learner estimates within each level of sex, ethnicity and education, one modifier at a time. Negative values are SF-12 points lost relative to never being distressed."
 #| fig-width: 16
@@ -503,34 +501,33 @@ cate_wide("ate", contrasts,
 # The contrast plot of the main results, with one more row of panels per modifier.
 by_level <- bind_rows(
   mutate(bind_scales(ltmle_results), modifier = "Overall (LTMLE)", level = "Overall"),
-  mutate(gate, across(c(modifier, level), as.character))
+  gate
 ) |>
   filter(type == "ate") |>
   mutate(estimand = factor(estimand, levels = contrasts),
          modifier = fct_inorder(modifier),
          level    = fct_inorder(level))
 
-# Colour is the level's position within its modifier, shape is the modifier, so every
-# level has its own key. The three colours are distinguishable under colour blindness.
-level_keys <- by_level |>
-  distinct(modifier, level) |>
-  mutate(shape  = c(18, 16, 17, 15)[as.integer(modifier)]) |>
-  mutate(colour = c("#257de0", "#f47230", "#00b894")[row_number()], .by = modifier) |>
-  mutate(colour = if_else(level == "Overall", "#191919", colour))
+# Keys in level order: Overall, sex (2), ethnicity (2), education (3). Shape gives the
+# modifier; the three colours are distinguishable under colour blindness.
+pal           <- c("#257de0", "#f47230", "#00b894")
+level_colours <- c("#191919", pal[1:2], pal[1:2], pal)
+level_shapes  <- c(18, 16, 16, 17, 17, 15, 15, 15)
 
-dodge <- position_dodge(width = 0.65, orientation = "y", reverse = TRUE)
+# geom_pointrange(), not geom_point(), which only ggplot2 >= 4.0.0 can dodge along y.
+dodge <- position_dodge(width = 0.65)
 
 build_by_level <- \(w) by_level |>
   filter(wave == w) |>
   ggplot(aes(x = effect, y = estimand,
-             colour = level, shape = level,
+             colour = level, shape = level, group = fct_rev(level),
              xmin = ll, xmax = ul)) +
   theme_bw() +
   geom_vline(xintercept = 0, linetype = "dotted", colour = "grey60") +
   geom_errorbar(orientation = "y", width = 0.35, position = dodge) +
-  geom_point(size = 2.5, position = dodge) +
-  scale_colour_manual(values = deframe(select(level_keys, level, colour)), name = NULL) +
-  scale_shape_manual(values = deframe(select(level_keys, level, shape)), name = NULL) +
+  geom_pointrange(orientation = "y", size = 0.55, position = dodge) +
+  scale_colour_manual(values = level_colours, name = NULL) +
+  scale_shape_manual(values = level_shapes, name = NULL) +
   guides(colour = guide_legend(nrow = 1), shape = guide_legend(nrow = 1)) +
   labs(x = "Causal mean difference in SF-12 score (95% CI)
   (Reference: never distressed)", y = NULL) +
@@ -556,26 +553,26 @@ ggsave(
 
 ## Differences between levels
 
-These tests are exploratory. They ask whether each contrast with `never` differs between the levels of a modifier. Sex and ethnicity have two levels, compared with a Welch t-test on the pseudo-outcomes. Education has three, so a Welch ANOVA tests for any difference and Welch t-tests compare each pair. Estimates, standard errors and degrees of freedom were pooled across imputations with Rubin's rules. The adjusted p-values control the false discovery rate (Benjamini–Hochberg) over the 18 tests of each window and SF-12 scale; the confidence intervals are not adjusted. A negative difference means that the first-named level loses more SF-12 points.
+These tests are exploratory. They ask whether each contrast with `never` differs between the levels of a modifier. Sex and ethnicity have two levels, compared with a Welch t-test on the pseudo-outcomes. Education has three, so a Welch ANOVA tests for any difference and Welch t-tests compare each pair. 
+
+Estimates, standard errors and degrees of freedom were pooled across imputations with Rubin's rules. The adjusted p-values control the false discovery rate (Benjamini–Hochberg) over the 18 tests of each window and SF-12 scale; the confidence intervals are not adjusted.
+
+Where exposures or outcomes were imputed, Rubin's rules tend to overstate the standard errors, so the tests are cautious. The degrees of freedom count everyone in a level, not only the people who followed a regime.
 
 ```{r cate-level-tests}
 #| output: true
 #| column: screen-inset
-format_p <- \(p) if_else(p < 0.001, "<0.001", sprintf("%.3f", p))
-
-level_diffs <- bind_scales(cate_results, \(x) x$level_tests) |>
-  mutate(estimand   = factor(estimand, levels = contrasts),
-         modifier   = factor(str_to_title(modifier), levels = levels(gate$modifier)),
-         comparison = tidy_level(comparison),
-         difference = if_else(is.na(effect), "–", sprintf("%.2f (%.2f, %.2f)", effect, ll, ul)),
-         test       = if_else(is.na(df1), sprintf("t(%.0f) = %.2f", df2, statistic),
-                              sprintf("F(%.0f, %.0f) = %.2f", df1, df2, statistic)),
-         across(c(p, p_adj), format_p))
-
 # One table per window: contrasts as row groups, the two SF-12 scales side by side.
 level_table <- function(w) {
-  tab <- level_diffs |>
+  tab <- bind_scales(cate_results, \(x) x$level_tests) |>
     filter(wave == w) |>
+    mutate(estimand   = factor(estimand, levels = contrasts),
+           modifier   = factor(str_to_title(modifier), levels = levels(gate$modifier)),
+           comparison = tidy_level(comparison),
+           difference = if_else(is.na(effect), "–", sprintf("%.2f (%.2f, %.2f)", effect, ll, ul)),
+           test       = if_else(is.na(df1), sprintf("t(%.0f) = %.2f", df2, statistic),
+                                sprintf("F(%.0f, %.0f) = %.2f", df1, df2, statistic)),
+           across(c(p, p_adj), \(p) if_else(p < 0.001, "<0.001", sprintf("%.3f", p)))) |>
     select(scale, estimand, modifier, comparison, difference, test, p, p_adj) |>
     pivot_wider(names_from  = scale,
                 values_from = c(difference, test, p, p_adj),
