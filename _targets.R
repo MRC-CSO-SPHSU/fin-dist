@@ -191,7 +191,8 @@ map_pipe <- tar_map(
             )),
 
   # ---------- Heterogeneous Treatment Effects: DR-learner CATEs ---------------
-  # Two-time-point DR-learner: stratum means and mean differences under ltmle_regimes.
+  # Two-time-point DR-learner: means and mean differences under ltmle_regimes, by level
+  # of each modifier in CATE_MODIFIERS (one at a time), plus tests between levels.
   # Reuses ltmle_imp_idx so its branches line up with ltmle_one.
   tar_target(
     cate_one,

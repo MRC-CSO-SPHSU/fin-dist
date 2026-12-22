@@ -36,6 +36,9 @@ wide_cols_mcs <- c(
 toy_regimes <- list(never = c(0L, 0L), before = c(1L, 0L),
                     now = c(0L, 1L), permanent = c(1L, 1L))
 toy_cv <- list(V = 5L, stratifyCV = FALSE, shuffle = TRUE)
+# CATE_MODIFIERS from R/meta_learner.R: output label = baseline column
+toy_modifiers <- c(sex = "sex_dv_fact_base", ethnicity = "race_base",
+                   education = "hiqual_dv_fact_base")
 # fit_ltmle_one() passes gbound straight to ltmle's gbounds: c(lower, upper) on the cumulative g
 toy_gbound <- c(0.001, 0.999)
 # fit_ltmle_one()/pool_ltmle() rows: 4 regime means, then 3 contrasts
@@ -318,41 +321,6 @@ test_that("confounders splits into W before A0 and L1 between A0 and A1", {
   })
 })
 
-### make_strata: pure df -> df, same id arithmetic as the old strata_creation()
-test_that("make_strata builds the 12-cell id and label", {
-  source(here::here("R", "strata_creation.R"))
-
-  set.seed(1)
-  toy <- data.frame(
-    sex_dv_fact_base    = factor(sample(c("Female", "Male"), 240, TRUE)),
-    race_base           = factor(sample(c("Non.white", "White"), 240, TRUE)),
-    hiqual_dv_fact_base = factor(sample(c("High", "Low", "Medium"), 240, TRUE)),
-    other_col           = rnorm(240)
-  )
-
-  out <- make_strata(toy)
-
-  expect_equal(nrow(out), 240L)
-  expect_true(all(c("strata_id", "strata_label") %in% names(out)))
-  expect_s3_class(out$strata_id, "factor")
-  expect_s3_class(out$strata_label, "factor")
-  expect_equal(nlevels(out$strata_id), 12L)
-  # id arithmetic: 100*sex + 10*race + hiqual on the factor level indices
-  expect_equal(as.character(out$strata_id),
-               as.character(100 * as.numeric(toy$sex_dv_fact_base) +
-                             10 * as.numeric(toy$race_base) +
-                                  as.numeric(toy$hiqual_dv_fact_base)))
-  # row order and other columns untouched
-  expect_equal(out$other_col, toy$other_col)
-  # label format sex:race:educ
-  expect_true(all(grepl("^[^:]+:[^:]+:[^:]+$", as.character(out$strata_label))))
-})
-
-test_that("make_strata errors when a stratum column is absent", {
-  source(here::here("R", "strata_creation.R"))
-  expect_error(make_strata(data.frame(sex_dv_fact_base = factor("Female"))), "missing")
-})
-
 ### Two-time-point DR-learner primitives
 # Closed-form two-time-point DGP: W -> A0 -> L1 -> A1 -> Y, L1 confounds A1.
 # Q2 = E[Y | W, A0, L1, A1], Q1 = E[Q2 | W, A0] and E[Y^a] are known exactly.
@@ -419,45 +387,44 @@ test_that("bound_cum_g bounds below only, like ltmle gbounds = c(eps, 1)", {
   expect_equal(phi, 50 + (45 - 50) / 0.001 + (40 - 45) / 0.001)
 })
 
-test_that("stratum_estimates gives cell means with var(IC)/n, the HC0 sandwich", {
+test_that("stratum_estimates gives level means with var(IC)/n, the HC0 sandwich", {
   source(here::here("R", "meta_learner.R"))
   set.seed(5)
   n <- 600
-  s <- sample(c("111", "112", "221"), n, TRUE, prob = c(0.6, 0.3, 0.1))
+  lv <- c("High", "Medium", "Low")   # not alphabetical: rows must follow the factor
+  s <- factor(sample(lv, n, TRUE, prob = c(0.6, 0.3, 0.1)), levels = lv)
   D <- cbind(never = rnorm(n, 50, 5), `now - never` = rnorm(n, -3, 8))
   out <- stratum_estimates(D, s)
 
-  expect_named(out, c("strata_id", "estimand", "estimate", "variance"))
-  expect_equal(out$strata_id, rep(c("111", "112", "221"), each = 2))
+  expect_named(out, c("level", "estimand", "estimate", "variance"))
+  expect_equal(out$level, rep(lv, each = 2))
   expect_equal(out$estimand, rep(colnames(D), times = 3))
   purrr::walk(seq_len(nrow(out)), \(i) {
-    j  <- s == out$strata_id[i]
+    j  <- s == out$level[i]
     d  <- D[, out$estimand[i]]
     ic <- j * (d - mean(d[j])) / mean(j)
     expect_equal(out$estimate[i], mean(d[j]))
     expect_equal(out$variance[i], stats::var(ic) / n)
-    hc0 <- diag(sandwich::vcovHC(lm(d ~ 0 + factor(s)), type = "HC0"))
-    expect_equal(out$variance[i], unname(hc0[match(out$strata_id[i], sort(unique(s)))]) * n / (n - 1))
+    hc0 <- diag(sandwich::vcovHC(lm(d ~ 0 + s), type = "HC0"))
+    expect_equal(out$variance[i], unname(hc0[match(out$level[i], lv)]) * n / (n - 1))
   })
-  # one stratum holding everyone gives the whole-sample mean and var(D)/n
+  # one level holding everyone gives the whole-sample mean and var(D)/n
   all1 <- stratum_estimates(D, rep("overall", n))
   expect_equal(all1$estimate, unname(colMeans(D)))
   expect_equal(all1$variance, unname(purrr::map_dbl(asplit(D, 2), stats::var)) / n)
 })
 
-test_that("cum_g_diagnostics summarises followers and leaves an empty cell NA without warning", {
+test_that("cum_g_diagnostics summarises followers and leaves an empty level NA without warning", {
   source(here::here("R", "meta_learner.R"))
-  sid     <- c("111", "111", "111", "112", "112")
-  slab    <- c("F:W:H", "F:W:H", "F:W:H", "F:W:M", "F:W:M")
+  level   <- c("High", "High", "High", "Low", "Low")
   follow  <- c(TRUE, TRUE, FALSE, FALSE, FALSE)
   pi1_raw <- c(0.0005, 0.2, 0.9, 0.3, 0.4)
   expect_no_warning(
-    out <- cum_g_diagnostics(sid, slab, follow, bound_cum_g(pi1_raw, 0.001), pi1_raw, gbound = 0.001)
+    out <- cum_g_diagnostics(level, follow, bound_cum_g(pi1_raw, 0.001), pi1_raw, gbound = 0.001)
   )
-  expect_named(out, c("strata_id", "strata_label", "n_j", "n_follow", "pct_follow",
+  expect_named(out, c("level", "n_j", "n_follow", "pct_follow",
                       "min_g", "median_g", "share_g_at_bound"))
-  expect_equal(out$strata_id, c("111", "112"))
-  expect_equal(out$strata_label, c("F:W:H", "F:W:M"))
+  expect_equal(out$level, c("High", "Low"))
   expect_equal(out$n_j, c(3, 2))
   expect_equal(out$n_follow, c(2, 0))
   expect_equal(out$pct_follow, c(100 * 2 / 3, 0))
@@ -587,8 +554,8 @@ test_that("sl_honest_predict returns OOF on train rows and survives a learner th
 # counterfactual L1 drawn from the same noise.
 # het scales stratum heterogeneity in the effects (-3 * a1 for men, +2 * a0 for
 # low education). It draws nothing, so het = 0 is the toy above, unchanged.
-# attr(, "truth_by_stratum"): the regime means and the contrasts with never per
-# stratum, labelled as make_strata() labels them.
+# attr(, "truth_by_level"): the regime means and the contrasts with never within
+# each level of each toy_modifiers column, one modifier at a time.
 make_toy_2wave_df <- function(n_per_cell = 400, seed = 1, het = 0) {
   set.seed(seed)
   d <- data.table::as.data.table(expand.grid(
@@ -672,8 +639,6 @@ make_toy_2wave_df <- function(n_per_cell = 400, seed = 1, het = 0) {
   )]
   data.table::setcolorder(d, wide_cols_mcs)
 
-  cell  <- interaction(d$sex_dv_fact_base, d$race_base, d$hiqual_dv_fact_base,
-                       sep = ":", drop = TRUE)
   y_reg <- purrr::map(toy_regimes, \(r) mu_y(r[1], r[2]))
   y_dif <- purrr::map(y_reg[-1], \(y) y - y_reg[[1]])
   names(y_dif) <- paste(names(y_dif), "-", names(y_reg)[1])
@@ -691,11 +656,11 @@ make_toy_2wave_df <- function(n_per_cell = 400, seed = 1, het = 0) {
     intermediate_vars = setdiff(wide_cols_mcs[-(1:4)], lagged),
     exposure_vars     = c("econ_dist_bin_0", "econ_dist_bin_1"),
     truth             = purrr::map_dbl(toy_regimes, \(r) mean(mu_y(r[1], r[2]))),
-    truth_by_stratum  = data.table::data.table(
-      strata_label = rep(as.character(cell), length(y_est)),
-      estimand     = rep(names(y_est), each = n),
-      y            = unlist(y_est, use.names = FALSE)
-    )[, .(truth = mean(y)), by = .(strata_label, estimand)]
+    truth_by_level    = data.table::rbindlist(purrr::map(toy_modifiers, \(col) data.table::data.table(
+      level    = rep(as.character(d[[col]]), length(y_est)),
+      estimand = rep(names(y_est), each = n),
+      y        = unlist(y_est, use.names = FALSE)
+    )[, .(truth = mean(y)), by = .(level, estimand)]), idcol = "modifier")
   ), \(v, k) data.table::setattr(d, k, v))
   d
 }
@@ -1128,60 +1093,153 @@ test_that("pool_ltmle pools within extra by keys", {
 
 test_that("pool_cate pools gate and overall with Rubin and keeps diag as a check", {
   source(here::here("R", "pool_ltmle.R"))
+  source(here::here("R", "level_tests.R"))
   source(here::here("R", "pool_cate.R"))
-  gate_tab <- \(i, sids, est) data.table::data.table(
-    imp = i, strata_id = rep(sids, each = 2), strata_label = rep(paste0("lab", sids), each = 2),
-    estimand = rep(c("never", "now - never"), length(sids)), type = rep(c("mean", "ate"), length(sids)),
-    estimate = est, variance = rep(c(0.04, 0.09), length(sids)))
+  gate_tab <- \(i, lv, est) data.table::data.table(
+    imp = i, modifier = "sex", level = rep(lv, each = 2),
+    estimand = rep(c("never", "now - never"), length(lv)), type = rep(c("mean", "ate"), length(lv)),
+    estimate = est, variance = rep(c(0.04, 0.09), length(lv)))
   overall_tab <- \(i, est) data.table::data.table(
     imp = i, estimand = c("never", "now - never"), type = c("mean", "ate"),
     estimate = est, variance = c(0.01, 0.02))
-  diag_tab <- \(i, sids, n_follow, min_g) data.table::data.table(
-    imp = i, strata_id = sids, strata_label = paste0("lab", sids), regime = "now",
+  diag_tab <- \(i, lv, n_follow, min_g) data.table::data.table(
+    imp = i, modifier = "sex", level = lv, regime = "now",
     n_j = 100L + i, n_follow = n_follow, pct_follow = n_follow, min_g = min_g,
     median_g = min_g, share_g_at_bound = 0)
   cate_one <- list(
-    list(gate = gate_tab(1L, c("111", "112"), c(50, -3, 48, -5)), overall = overall_tab(1L, c(49, -4)),
-         diag = diag_tab(1L, c("111", "112"), c(10L, 0L), c(0.2, NA))),
-    # stratum 112 is absent from imputation 2: imputed sex/race/hiqual can empty a cell
-    list(gate = gate_tab(2L, "111", c(51, -2)), overall = overall_tab(2L, c(50, -3)),
-         diag = diag_tab(2L, "111", 12L, 0.3)))
+    list(gate = gate_tab(1L, c("Female", "Male"), c(50, -3, 48, -5)), overall = overall_tab(1L, c(49, -4)),
+         diag = diag_tab(1L, c("Female", "Male"), c(10L, 0L), c(0.2, NA))),
+    # level Male is absent from imputation 2: imputation can empty a sparse level
+    list(gate = gate_tab(2L, "Female", c(51, -2)), overall = overall_tab(2L, c(50, -3)),
+         diag = diag_tab(2L, "Female", 12L, 0.3)))
 
   p <- expect_no_warning(pool_cate(cate_one))
-  expect_named(p, c("gate", "overall", "diag", "m"))
+  expect_named(p, c("gate", "overall", "diag", "level_tests", "m"))
   expect_equal(p$m, 2L)
   expect_equal(p$gate, pool_ltmle(purrr::map(cate_one, "gate"),
-                                  by = c("strata_id", "strata_label", "estimand", "type")))
+                                  by = c("modifier", "level", "estimand", "type")))
   expect_equal(p$overall, pool_ltmle(purrr::map(cate_one, "overall")))
   expect_equal(nrow(p$gate), 4L)
   # one imputation only: Rubin has no between-imputation variance, so the SE is NA
-  expect_true(all(is.na(p$gate[strata_id == "112", se])))
-  expect_named(p$diag, c("strata_id", "strata_label", "regime", "n_j_min", "n_j_max",
+  expect_true(all(is.na(p$gate[level == "Male", se])))
+  expect_equal(p$level_tests$comparison, "Male - Female")
+  expect_true(is.na(p$level_tests$p))
+  expect_named(p$diag, c("modifier", "level", "regime", "n_j_min", "n_j_max",
                          "n_follow_min", "pct_follow", "min_g", "median_g", "share_g_at_bound"))
-  d111 <- p$diag[strata_id == "111"]
-  expect_equal(c(d111$n_j_min, d111$n_j_max, d111$n_follow_min, d111$min_g), c(101, 102, 10, 0.2))
-  expect_true(is.na(p$diag[strata_id == "112", min_g]))
+  fem <- p$diag[level == "Female"]
+  expect_equal(c(fem$n_j_min, fem$n_j_max, fem$n_follow_min, fem$min_g), c(101, 102, 10, 0.2))
+  expect_true(is.na(p$diag[level == "Male", min_g]))
   expect_error(pool_cate(cate_one[[1]]), "single")
+})
+
+### level_tests: Welch t-tests and Welch ANOVA between the levels of a modifier
+# estimate_cate()-shaped results from score matrices Ds (one per imputation) and one
+# factor per modifier.
+make_level_cate_one <- function(Ds, V, stratum_estimates) {
+  purrr::map(seq_along(Ds), \(i) list(
+    gate = data.table::rbindlist(purrr::map(V, \(v) stratum_estimates(Ds[[i]], v)),
+                                 idcol = "modifier")[, `:=`(imp = i, type = "ate")],
+    diag = data.table::rbindlist(purrr::map(V, \(v) data.table::data.table(
+      level = levels(v), n_j = tabulate(v))), idcol = "modifier")))
+}
+make_level_toy <- function(n, seed) {
+  set.seed(seed)
+  V <- list(sex       = factor(sample(c("Female", "Male"), n, TRUE)),
+            ethnicity = factor(sample(c("White", "Non.white"), n, TRUE, c(0.8, 0.2)),
+                               levels = c("White", "Non.white")),
+            education = factor(sample(c("High", "Medium", "Low"), n, TRUE, c(0.4, 0.45, 0.15)),
+                               levels = c("High", "Medium", "Low")))
+  # unequal variances and a small effect of education, so Welch and pooled-variance tests differ
+  D <- (matrix(rnorm(3 * n), n) * c(5, 7, 10)[as.integer(V$education)]) +
+    c(0, 0.5, 1.2)[as.integer(V$education)]
+  colnames(D) <- c("before - never", "now - never", "permanent - never")
+  list(V = V, D = D)
+}
+
+test_that("level_tests matches t.test and oneway.test when every imputation is the same", {
+  source(here::here("R", "meta_learner.R"))
+  source(here::here("R", "level_tests.R"))
+  toy <- make_level_toy(4000, seed = 4)
+  # 5 imputations: the ANOVA's pooled df is undefined below 4
+  out <- level_tests(make_level_cate_one(rep(list(toy$D), 5), toy$V, stratum_estimates))
+
+  expect_named(out, c("modifier", "estimand", "comparison", "test", "effect", "ll", "ul",
+                      "statistic", "df1", "df2", "p", "p_adj"))
+  # 3 contrasts x (sex 1 + ethnicity 1 + education ANOVA 1 + education pairs 3)
+  expect_equal(nrow(out), 18L)
+  expect_equal(out[estimand == "now - never", comparison],
+               c("Any difference", "Male - Female", "Non.white - White",
+                 "Medium - High", "Low - High", "Low - Medium"))
+
+  # the influence-curve variance is s^2/n_v up to a factor of about 1 + 1/n_v
+  d <- toy$D[, "now - never"]
+  purrr::pwalk(out[estimand == "now - never" & test == "Welch t"], \(modifier, comparison, effect, ll, ul, statistic, df2, p, ...) {
+    v  <- toy$V[[modifier]]
+    lv <- strsplit(comparison, " - ", fixed = TRUE)[[1]]
+    tt <- stats::t.test(d[v == lv[1]], d[v == lv[2]])
+    expect_equal(effect, unname(tt$estimate[1] - tt$estimate[2]))
+    expect_equal(c(statistic, df2, p), unname(c(tt$statistic, tt$parameter, tt$p.value)), tolerance = 0.01)
+    expect_equal(c(ll, ul), as.numeric(tt$conf.int), tolerance = 0.01)
+  })
+  ow <- stats::oneway.test(d ~ toy$V$education)
+  an <- out[estimand == "now - never" & test == "Welch ANOVA"]
+  expect_equal(an$df1, 2)
+  expect_equal(c(an$statistic, an$df2, an$p), unname(c(ow$statistic, ow$parameter[2], ow$p.value)), tolerance = 0.01)
+})
+
+test_that("level_tests adjusts the 18 tests together and survives a level missing from one imputation", {
+  source(here::here("R", "meta_learner.R"))
+  source(here::here("R", "level_tests.R"))
+  toy <- make_level_toy(600, seed = 8)
+  Ds  <- purrr::map(1:4, \(i) toy$D + rnorm(length(toy$D), 0, 2))
+  one <- make_level_cate_one(Ds, toy$V, stratum_estimates)
+  out <- level_tests(one)
+
+  tt <- out[test == "Welch t"]
+  expect_equal(tt$ll > 0 | tt$ul < 0, tt$p < 0.05)
+  expect_equal(out$p_adj, stats::p.adjust(out$p, "BH"))
+  expect_equal(level_tests(one, p_adjust = "bonferroni")$p_adj, pmin(1, 18 * out$p))
+  # real between-imputation variance lowers the df below the complete-data Welch df
+  same <- level_tests(make_level_cate_one(rep(Ds[1], 4), toy$V, stratum_estimates))
+  expect_true(all(out$df2 < same$df2))
+
+  one[[2]] <- purrr::map(one[[2]], \(x) x[!level %in% c("Male", "Low")])
+  gap <- expect_no_warning(level_tests(one))
+  expect_equal(gap$comparison, out$comparison)
+  expect_false(anyNA(gap$p))
+  # untouched pairs are untouched
+  expect_equal(gap[comparison == "Medium - High", p], out[comparison == "Medium - High", p])
 })
 
 test_that("toy pipeline: estimate_cate -> pool_cate on two imputations", {
   source(here::here("R", "run_mice.R"))
   source(here::here("R", "sl_wrappers.R"))
   source(here::here("R", "confounders.R"))
-  source(here::here("R", "strata_creation.R"))
   source(here::here("R", "meta_learner.R"))
   source(here::here("R", "pool_ltmle.R"))
+  source(here::here("R", "level_tests.R"))
   source(here::here("R", "pool_cate.R"))
   df   <- make_toy_2wave_df(n_per_cell = 400, het = 1)
   mids <- make_toy_2wave_mids(df, m = 2)
   p <- purrr::map(1:2, \(i) estimate_cate(mids, i, c("SL.mean", "SL.glm"), "MCS",
                                           toy_regimes, toy_cv, gbound = 0.001)) |> pool_cate()
-  expect_equal(nrow(p$gate), 84L)
+  expect_equal(nrow(p$gate), 49L)
   expect_equal(p$overall$estimand, ltmle_estimands)
   expect_false(anyNA(p$gate$se))
   expect_true(all(p$gate$ll < p$gate$effect & p$gate$effect < p$gate$ul))
-  tr <- merge(p$gate, attr(df, "truth_by_stratum"), by = c("strata_label", "estimand"))
+  truth <- attr(df, "truth_by_level")
+  tr <- merge(p$gate, truth, by = c("modifier", "level", "estimand"))
+  expect_equal(nrow(tr), 49L)
   expect_lt(max(abs(tr$effect - tr$truth) / tr$se), 4)
+
+  # differences between levels against the differences of the level truths
+  dif <- p$level_tests[test == "Welch t"][, c("hi", "lo") := data.table::tstrsplit(comparison, " - ", fixed = TRUE)]
+  dif[truth, on = .(modifier, estimand, hi = level), t_hi := i.truth]
+  dif[truth, on = .(modifier, estimand, lo = level), t_lo := i.truth]
+  expect_equal(nrow(dif), 15L)
+  expect_lt(max(abs(dif$effect - (dif$t_hi - dif$t_lo)) / (dif$effect / dif$statistic)), 4)
+  # men lose about 3 points more under "now" (het = 1)
+  expect_lt(dif[comparison == "Male - Female" & estimand == "now - never", p_adj], 0.05)
 })
 
 test_that("make_counterfactual_matrix follows the DAG and the ltmle adjustment set", {
@@ -1267,32 +1325,33 @@ test_that("toy pipeline: mice -> ltmle -> pool -> gformula -> comparison", {
 
 ## ---- two-time-point DR-learner (toy data) ------------------------------------
 
-test_that("make_toy_2wave_df keeps the pinned toy at het = 0 and adds stratum truths", {
+test_that("make_toy_2wave_df keeps the pinned toy at het = 0 and adds level truths", {
   d0 <- make_toy_2wave_df(n_per_cell = 50)
   # values recorded from the generator before `het` existed
   expect_equal(attr(d0, "truth"),
                c(never = 51.4187601478786, before = 49.4570934812119,
                  now = 45.4187601478786, permanent = 42.4570934812119), tolerance = 1e-10)
   expect_equal(sum(d0$sf12mcs_dv_1), 29710.7993430944, tolerance = 1e-10)
-  tb <- attr(make_toy_2wave_df(n_per_cell = 50, het = 1), "truth_by_stratum")
-  expect_named(tb, c("strata_label", "estimand", "truth"))
-  expect_equal(nrow(tb), 84L)
+  d1 <- make_toy_2wave_df(n_per_cell = 50, het = 1)
+  tb <- attr(d1, "truth_by_level")
+  expect_named(tb, c("modifier", "level", "estimand", "truth"))
+  expect_equal(nrow(tb), 49L)
   expect_setequal(unique(tb$estimand), ltmle_estimands)
-  expect_gt(diff(range(tb[estimand == "permanent - never", truth])), 3)
+  expect_gt(diff(range(tb[estimand == "permanent - never", truth])), 2.5)
 
-  # het adds exactly its term to each stratum's truth (same seed, same noise)
-  t0 <- attr(make_toy_2wave_df(n_per_cell = 50, het = 0), "truth_by_stratum")
-  m  <- merge(tb, t0, by = c("strata_label", "estimand"), suffixes = c("_1", "_0"))
-  parts <- strsplit(m$strata_label, ":", fixed = TRUE)
-  male  <- purrr::map_lgl(parts, \(p) p[1] == "Male")
-  low   <- purrr::map_lgl(parts, \(p) p[3] == "Low")
-  term  <- list(never = 0, before = 2 * low, now = -3 * male,
-                permanent = -3 * male + 2 * low,
-                "before - never" = 2 * low, "now - never" = -3 * male,
-                "permanent - never" = -3 * male + 2 * low)
-  expect_equal(nrow(m), 84L)
+  # het adds exactly its term to each level's truth (same seed, same noise): -3 * a1
+  # for men and 2 * a0 for low education, averaged over the people in the level
+  t0 <- attr(make_toy_2wave_df(n_per_cell = 50, het = 0), "truth_by_level")
+  share <- data.table::rbindlist(purrr::map(toy_modifiers, \(col) d1[, .(
+    male = mean(sex_dv_fact_base == "Male"), low = mean(hiqual_dv_fact_base == "Low")
+  ), by = .(level = as.character(get(col)))]), idcol = "modifier")
+  m <- merge(tb, t0, by = c("modifier", "level", "estimand"), suffixes = c("_1", "_0")) |>
+    merge(share, by = c("modifier", "level"))
+  # never has a = c(0, 0), so a contrast's term is its regime's term
+  a <- unname(toy_regimes[sub(" - never$", "", m$estimand)])
+  expect_equal(nrow(m), 49L)
   expect_equal(m$truth_1 - m$truth_0,
-               purrr::map_dbl(seq_len(nrow(m)), \(i) rep_len(term[[m$estimand[i]]], nrow(m))[i]),
+               -3 * m$male * purrr::map_dbl(a, 2) + 2 * m$low * purrr::map_dbl(a, 1),
                tolerance = 1e-10)
 })
 
@@ -1315,7 +1374,6 @@ test_that("estimate_cate refuses stacked imputations and malformed arguments", {
   source(here::here("R", "run_mice.R"))
   source(here::here("R", "sl_wrappers.R"))
   source(here::here("R", "confounders.R"))
-  source(here::here("R", "strata_creation.R"))
   source(here::here("R", "meta_learner.R"))
   mids <- make_toy_2wave_mids(make_toy_2wave_df(n_per_cell = 100), m = 2)
   sl <- c("SL.mean", "SL.glm")
@@ -1325,47 +1383,52 @@ test_that("estimate_cate refuses stacked imputations and malformed arguments", {
   expect_error(estimate_cate(mids, 1, sl, "MCS", unname(toy_regimes), toy_cv), "regimes")
   expect_error(estimate_cate(mids, 1, sl, "MCS", list(never = c(0L, 2L)), toy_cv), "regimes")
   expect_error(estimate_cate(mids, 1, sl, "MCS", toy_regimes, list(5L, FALSE, TRUE)), "sl_cv_control")
+  # a modifier must be a baseline (W) column: age_dv_1 is measured after A0
+  expect_error(estimate_cate(mids, 1, sl, "MCS", toy_regimes, toy_cv, modifiers = c(age = "age_dv_1")), "modifiers must")
+  expect_error(estimate_cate(mids, 1, sl, "MCS", toy_regimes, toy_cv, modifiers = unname(toy_modifiers)), "modifiers must")
 })
 
-test_that("estimate_cate recovers stratum means and differences on the two-wave toy", {
+test_that("estimate_cate recovers level means and differences on the two-wave toy", {
   source(here::here("R", "run_mice.R"))
   source(here::here("R", "sl_wrappers.R"))
   source(here::here("R", "confounders.R"))
-  source(here::here("R", "strata_creation.R"))
   source(here::here("R", "meta_learner.R"))
-  # 800 per cell: at 400 a stratum's SE (~1 point) against the truths' spread
-  # (sd ~1.8) puts cor(perm) below 0.8 for 1 seed in 5
+  # 800 per cell: cor(perm) is 0.93-1.00 over 20 toy seeds
   df   <- make_toy_2wave_df(n_per_cell = 800, het = 1)
   mids <- make_toy_2wave_mids(df, m = 1)
   res  <- estimate_cate(mids, 1, c("SL.mean", "SL.glm"), "MCS", toy_regimes, toy_cv, gbound = 0.001)
 
   expect_named(res, c("gate", "overall", "diag"))
-  expect_named(res$gate, c("imp", "strata_id", "strata_label", "estimand", "type", "estimate", "variance"))
-  expect_equal(nrow(res$gate), 84L)
-  expect_type(res$gate$strata_id, "character")
+  expect_named(res$gate, c("imp", "modifier", "level", "estimand", "type", "estimate", "variance"))
+  expect_equal(nrow(res$gate), 49L)
+  expect_equal(unique(res$gate$modifier), names(toy_modifiers))
+  # levels in the data's factor order, not alphabetical
+  expect_equal(unique(res$gate[modifier == "education", level]), c("High", "Medium", "Low"))
   expect_named(res$overall, c("imp", "estimand", "type", "estimate", "variance"))
   expect_equal(res$overall$estimand, ltmle_estimands)
   expect_equal(res$overall$type, rep(c("mean", "ate"), c(4, 3)))
-  expect_named(res$diag, c("imp", "strata_id", "strata_label", "regime", "n_j", "n_follow",
+  expect_named(res$diag, c("imp", "modifier", "level", "regime", "n_j", "n_follow",
                            "pct_follow", "min_g", "median_g", "share_g_at_bound"))
-  expect_equal(nrow(res$diag), 48L)
+  expect_equal(nrow(res$diag), 28L)
   expect_true(all(res$diag$min_g >= 0.001, na.rm = TRUE))
 
-  # the whole-sample estimate is the n_j-weighted mean of the strata, exactly
-  n_j <- unique(res$diag[, .(strata_id, n_j)])
-  w   <- merge(res$gate, n_j, by = "strata_id")[, .(est = sum(estimate * n_j) / sum(n_j)), by = estimand]
-  expect_equal(w$est[match(res$overall$estimand, w$estimand)], res$overall$estimate, tolerance = 1e-10)
+  # for each modifier, the whole-sample estimate is the n_j-weighted mean of its levels, exactly
+  n_j <- unique(res$diag[, .(modifier, level, n_j)])
+  w   <- merge(res$gate, n_j, by = c("modifier", "level"))[
+    , .(est = sum(estimate * n_j) / sum(n_j)), by = .(modifier, estimand)]
+  expect_equal(nrow(w), 21L)
+  expect_equal(w$est, res$overall$estimate[match(w$estimand, res$overall$estimand)], tolerance = 1e-10)
 
-  # recovery within 4 SE of the stratum truth; heterogeneity found; reductions negative
-  tr <- merge(res$gate, attr(df, "truth_by_stratum"), by = c("strata_label", "estimand"))
-  expect_equal(nrow(tr), 84L)
+  # recovery within 4 SE of the level truth; heterogeneity found; reductions negative
+  tr <- merge(res$gate, attr(df, "truth_by_level"), by = c("modifier", "level", "estimand"))
+  expect_equal(nrow(tr), 49L)
   expect_lt(max(abs(tr$estimate - tr$truth) / sqrt(tr$variance)), 4)
   perm <- tr[estimand == "permanent - never"]
   expect_gt(stats::cor(perm$estimate, perm$truth), 0.8)
   expect_true(all(perm$estimate < 0))
 
-  # variance is calibrated: mean z^2 is ~1.1 over 20 toy seeds (0.85-1.66); a
-  # variance off by 4x either way falls outside
+  # variance is calibrated: mean z^2 is ~1.1 over 20 toy seeds (0.58-2.27, one seed
+  # above 2); at this seed a variance off by 4x either way falls outside
   expect_gt(mean(((tr$estimate - tr$truth)^2) / tr$variance), 0.5)
   expect_lt(mean(((tr$estimate - tr$truth)^2) / tr$variance), 2)
 })
@@ -1374,7 +1437,6 @@ test_that("estimate_cate overall agrees with fit_ltmle_one on the same imputatio
   source(here::here("R", "run_mice.R"))
   source(here::here("R", "sl_wrappers.R"))
   source(here::here("R", "confounders.R"))
-  source(here::here("R", "strata_creation.R"))
   source(here::here("R", "meta_learner.R"))
   source(here::here("R", "fit_ltmle_one.R"))
   mids <- make_toy_2wave_mids(make_toy_2wave_df(n_per_cell = 400), m = 1)
@@ -1394,7 +1456,6 @@ test_that("estimate_cate is doubly robust: either nuisance alone recovers the tr
   source(here::here("R", "run_mice.R"))
   source(here::here("R", "sl_wrappers.R"))
   source(here::here("R", "confounders.R"))
-  source(here::here("R", "strata_creation.R"))
   source(here::here("R", "meta_learner.R"))
   # glm for one nuisance, the mean for the other: recovery rests on the first one's
   # wiring alone, so double robustness cannot mask a bug in it. SuperLearner finds
@@ -1409,15 +1470,16 @@ test_that("estimate_cate is doubly robust: either nuisance alone recovers the tr
   mids  <- make_toy_2wave_mids(df, m = 1)
   truth <- stats::setNames(c(attr(df, "truth"), attr(df, "truth")[-1] - attr(df, "truth")[1]),
                            ltmle_estimands)
-  # max |z| cut-offs (overall, gate), set from a 20-seed sweep. Correct code: g right
-  # <= 2.04 / 3.25, Q right <= 3.43 / 3.61. Mutants: pi1 not cumulative and g0 arm
-  # swap (g right) >= 3.06 / 4.58; Q2 fitted on A0 = a0 rows (Q right) >= 10.1 / 5.04.
-  cut <- list(SL.g_right = c(ov = 2.6, gate = 3.9), SL.q_right = c(ov = 6, gate = 4.3))
+  # max |z| cut-offs (overall, gate). 20-seed sweep on levels, correct code: g right
+  # <= 2.73 / 3.37, Q right <= 4.40 / 4.39. Mutants: pi1 not cumulative and g0 arm
+  # swap (g right) >= 2.75 / 7.24; Q2 fitted on A0 = a0 rows (Q right) >= 9.48 / 8.49.
+  cut <- list(SL.g_right = c(ov = 2.6, gate = 3.9), SL.q_right = c(ov = 6, gate = 6))
   purrr::walk(names(cut), \(lib) {
     r  <- estimate_cate(mids, 1, lib, "MCS", toy_regimes, toy_cv, gbound = 0.001)
     ov <- r$overall
     expect_lt(max(abs(ov$estimate - truth[ov$estimand]) / sqrt(ov$variance)), cut[[lib]][["ov"]])
-    tr <- merge(r$gate, attr(df, "truth_by_stratum"), by = c("strata_label", "estimand"))
+    tr <- merge(r$gate, attr(df, "truth_by_level"), by = c("modifier", "level", "estimand"))
+    expect_equal(nrow(tr), 49L)
     expect_lt(max(abs(tr$estimate - tr$truth) / sqrt(tr$variance)), cut[[lib]][["gate"]])
   })
 })
@@ -1426,7 +1488,6 @@ test_that("estimate_cate enforces gbound on the cumulative g", {
   source(here::here("R", "run_mice.R"))
   source(here::here("R", "sl_wrappers.R"))
   source(here::here("R", "confounders.R"))
-  source(here::here("R", "strata_creation.R"))
   source(here::here("R", "meta_learner.R"))
   mids <- make_toy_2wave_mids(make_toy_2wave_df(n_per_cell = 400), m = 1)
   res  <- estimate_cate(mids, 1, c("SL.mean", "SL.glm"), "MCS", toy_regimes, toy_cv, gbound = 0.2)

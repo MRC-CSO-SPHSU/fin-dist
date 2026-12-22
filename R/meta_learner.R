@@ -1,8 +1,14 @@
-# DR-learner for time-varying treaments over sex x race x education: score
-# primitives, then estimate_cate(), which fits the nuisances and consumes them.
+# DR-learner for time-varying treatments by sex, race and education, one modifier
+# at a time: score primitives, then estimate_cate(), which fits the nuisances and
+# consumes them.
 
 # Lower bound on the cumulative regime probability. Overridable per run through `gbound`.
 CATE_EPS <- 0.01
+
+# Effect modifiers, each analysed on its own: output label = baseline (W) column.
+CATE_MODIFIERS <- c(sex       = "sex_dv_fact_base",
+                    ethnicity = "race_base",
+                    education = "hiqual_dv_fact_base")
 
 bound_cum_g <- function(cum_g, eps = CATE_EPS) {
   pmin(pmax(cum_g, eps), 1)
@@ -32,34 +38,35 @@ seq_dr_pseudo_outcome <- function(r0, r1, Y, Q1, Q2, pi0, pi1) {
   Q1 + r0 / pi0 * (Q2 - Q1) + r1 / pi1 * (Y - Q2)
 }
 
-# Stratum means of the columns of D (one estimand per column) with the
-# influence-curve variance var(IC)/n, IC_i = 1{S_i = j}(D_ik - theta_jk) / p_j.
+# Means of the columns of D (one estimand per column) within each level of one modifier
+# S, in factor-level order, with the influence-curve variance var(IC)/n,
+# IC_i = 1{S_i = j}(D_ik - theta_jk) / p_j.
 # Closed form: sum_j (D - theta_j)^2 * n / ((n - 1) * n_j^2).
-stratum_estimates <- function(D, strata_id) {
+stratum_estimates <- function(D, level) {
   n <- nrow(D)
-  stopifnot(length(strata_id) == n)
+  stopifnot(length(level) == n)
   long <- data.table::data.table(
-    strata_id = rep(as.character(strata_id), times = ncol(D)),
-    estimand  = factor(rep(colnames(D), each = n), levels = colnames(D)),
-    d         = as.vector(D)
+    level    = rep(factor(level), times = ncol(D)),
+    estimand = factor(rep(colnames(D), each = n), levels = colnames(D)),
+    d        = as.vector(D)
   )
   long[, .(estimate = mean(d),
            variance = sum((d - mean(d))^2) * n / ((n - 1) * .N^2)),
-       keyby = .(strata_id, estimand)][, estimand := as.character(estimand)][]
+       keyby = .(level, estimand)][
+         , `:=`(level = as.character(level), estimand = as.character(estimand))][]
 }
 
-# Per-stratum positivity diagnostics for the cumulative g of one regime, over the
-# rows that followed it. An empty cell gets NA, not a warning from min()/median().
-cum_g_diagnostics <- function(strata_id, strata_label, follow, pi1, pi1_raw, gbound) {
-  data.table::data.table(strata_id = as.character(strata_id), strata_label, follow, pi1, pi1_raw)[
-    , .(strata_label = strata_label[1L],
-        n_j          = .N,
+# Per-level positivity diagnostics for the cumulative g of one regime, over the
+# rows that followed it. An empty level gets NA, not a warning from min()/median().
+cum_g_diagnostics <- function(level, follow, pi1, pi1_raw, gbound) {
+  data.table::data.table(level = as.character(level), follow, pi1, pi1_raw)[
+    , .(n_j          = .N,
         n_follow     = sum(follow),
         pct_follow   = 100 * sum(follow) / .N,
         min_g        = if (any(follow)) min(pi1[follow]) else NA_real_,
         median_g     = if (any(follow)) stats::median(pi1[follow]) else NA_real_,
         share_g_at_bound = if (any(follow)) mean(pi1_raw[follow] <= gbound) else NA_real_),
-    keyby = strata_id]
+    keyby = level]
 }
 
 # Out-of-fold ensemble predictions from a SuperLearner fit. $Z holds the
@@ -117,11 +124,12 @@ sl_honest_predict <- function(y, X, train, family, sl_libs, sl_cv_control, label
   pred
 }
 
-# Sequential DR-learner for one imputed dataset: per stratum and overall, the
-# mean SF-12 under each static regime c(A0, A1) and its difference with the first
-# (reference) regime.
+# Sequential DR-learner for one imputed dataset: per level of each modifier and
+# overall, the mean SF-12 under each static regime c(A0, A1) and its difference with
+# the first (reference) regime. The nuisance fits and pseudo-outcomes do not depend
+# on the modifier, so one set of fits serves them all.
 estimate_cate <- function(wide_mids, imp_idx, sl_libs, outcome, regimes,
-                          sl_cv_control, gbound = CATE_EPS) {
+                          sl_cv_control, gbound = CATE_EPS, modifiers = CATE_MODIFIERS) {
   stopifnot(
     "imp_idx must be a single imputation index: is the target missing pattern = map(ltmle_imp_idx)?" =
       length(imp_idx) == 1L,
@@ -139,6 +147,10 @@ estimate_cate <- function(wide_mids, imp_idx, sl_libs, outcome, regimes,
   register_sl_wrappers()
 
   nd  <- cate_nodes(outcome)
+  # E[Y^a | V] is identified only for baseline V
+  stopifnot("modifiers must be a named character vector of baseline (W) columns with unique names" =
+              is.character(modifiers) && rlang::is_named(modifiers) &&
+              !anyDuplicated(names(modifiers)) && all(modifiers %in% nd$W))
   dat <- as.data.frame(mice::complete(wide_mids, action = imp_idx))
   stopifnot("the completed data has NA in a node column" = !anyNA(dat[unlist(nd)]))
   n  <- nrow(dat)
@@ -155,9 +167,7 @@ estimate_cate <- function(wide_mids, imp_idx, sl_libs, outcome, regimes,
   XH  <- design(c(nd$W, nd$L))
   Xg1 <- data.frame(XH, econ_dist_bin_0 = A0)
 
-  s <- make_strata(dat)
-  strata_id    <- as.character(s$strata_id)
-  strata_label <- as.character(s$strata_label)
+  levels_by <- purrr::map(modifiers, \(col) dat[[col]])
 
   everyone <- rep(TRUE, n)
   g0hat <- sl_honest_predict(A0, XW,  everyone, stats::binomial(), sl_libs, sl_cv_control, "g0")
@@ -176,7 +186,9 @@ estimate_cate <- function(wide_mids, imp_idx, sl_libs, outcome, regimes,
     pi1_raw <- pi0_raw * (if (a[2] == 1) g1hat else 1 - g1hat)
     pi1     <- bound_cum_g(pi1_raw, gbound)
     list(phi  = seq_dr_pseudo_outcome(r0, r1, Y, Q1, Q2, bound_cum_g(pi0_raw, gbound), pi1),
-         diag = cum_g_diagnostics(strata_id, strata_label, r1, pi1, pi1_raw, gbound))
+         diag = data.table::rbindlist(
+           purrr::map(levels_by, \(v) cum_g_diagnostics(v, r1, pi1, pi1_raw, gbound)),
+           idcol = "modifier"))
   })
 
   phi <- do.call(cbind, purrr::map(per_regime, "phi"))
@@ -187,16 +199,15 @@ estimate_cate <- function(wide_mids, imp_idx, sl_libs, outcome, regimes,
   estimates <- \(by) stratum_estimates(D, by)[, `:=`(
     imp  = as.integer(imp_idx),
     type = data.table::fifelse(estimand %in% names(regimes), "mean", "ate"))]
-  labels   <- unique(data.table::data.table(strata_id, strata_label))
-  gate     <- estimates(strata_id)[labels, on = "strata_id", strata_label := i.strata_label]
-  overall  <- estimates(rep("overall", n))[, strata_id := NULL]
+  gate     <- data.table::rbindlist(purrr::map(levels_by, estimates), idcol = "modifier")
+  overall  <- estimates(rep("overall", n))[, level := NULL]
   diag_tbl <- data.table::rbindlist(purrr::map(per_regime, "diag"), idcol = "regime")[
     , imp := as.integer(imp_idx)]
 
   list(
-    gate    = data.table::setcolorder(gate, c("imp", "strata_id", "strata_label", "estimand",
+    gate    = data.table::setcolorder(gate, c("imp", "modifier", "level", "estimand",
                                               "type", "estimate", "variance")),
     overall = data.table::setcolorder(overall, c("imp", "estimand", "type", "estimate", "variance")),
-    diag    = data.table::setcolorder(diag_tbl, c("imp", "strata_id", "strata_label", "regime"))
+    diag    = data.table::setcolorder(diag_tbl, c("imp", "modifier", "level", "regime"))
   )
 }

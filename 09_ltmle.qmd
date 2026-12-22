@@ -432,118 +432,172 @@ ggsave(
 
 
 
-# Secondary analysis: effect measure modification by intersectional stratum (DR-learner)
+# Secondary analysis: effect measure modification by sex, ethnicity and education (DR-learner)
 
-The marginal LTMLE above gives population-average effects. This section asks *for whom* the effect differs: additive-scale effect measure modification by each social identity. The *GATE* (group average treatment effect) was estimated, contrasting the effect of each trajectory and comparing such effect with `never`, within the 4 strata $j$ (sex × ethnicity). The estimator was the DR-learner from [**Chernozhukov et al. 2022**](https://causalml-book.org/chapters/CausalML_book_2022.pdf):
+The marginal LTMLE above gives population-average effects. This section asks *for whom* the effect differs: additive-scale effect measure modification by each social identity, one at a time. The *GATE* (group average treatment effect) was estimated, contrasting the effect of each trajectory and comparing such effect with `never`, within each level $v$ of a modifier $V$ (sex, ethnicity or education). The other two modifiers are averaged over, not held fixed. The estimator was the DR-learner from [**Chernozhukov et al. 2022**](https://causalml-book.org/chapters/CausalML_book_2022.pdf):
 
-$$\mu_j(\bar a) = E[\,Y^{\bar a} \mid S = j\,], \qquad GATE = E[\,Y^{\text{never}} - Y^{\bar a} \mid S = j\,]$$
+$$\mu_v(\bar a) = E[\,Y^{\bar a} \mid V = v\,], \qquad \Delta_v(\bar a) = E[\,Y^{\bar a} - Y^{\text{never}} \mid V = v\,]$$
 
-for $\bar a \in \{\text{never}, \text{before}, \text{now}, \text{permanent}\}$ (marginal means) and $\bar a \in \{\text{before}, \text{now}, \text{permanent}\}$ (GATE). As in the LTMLE contrasts, a negative $\Delta_j$ is a reduction in SF-12 points.
+for $\bar a \in \{\text{never}, \text{before}, \text{now}, \text{permanent}\}$ (marginal means) and $\bar a \in \{\text{before}, \text{now}, \text{permanent}\}$ (GATE, $\Delta_v$). As in the LTMLE contrasts, a negative $\Delta_v$ is a reduction in SF-12 points.
 
-For each regime we build one sequential doubly robust pseudo-outcome per person ([**Bang & Robins 2005**](doi.org/10.1111/j.1541-0420.2005.00377.x)), from out-of-fold SuperLearner predictions. The pseudo-outcomes within stratum were averaged using influence-curve standard errors, and the estimates were pooled across imputations with Rubin's rules.
+For each regime we build one sequential doubly robust pseudo-outcome per person ([**Bang & Robins 2005**](doi.org/10.1111/j.1541-0420.2005.00377.x)), from out-of-fold SuperLearner predictions. They do not depend on the modifier, so the same pseudo-outcomes serve all three. The pseudo-outcomes within each level were averaged using influence-curve standard errors, and the estimates were pooled across imputations with Rubin's rules.
 
-## Effects by stratum
+## Effects by level
 
 ```{r cate-means-table}
 #| output: true
 #| column: screen-inset
-gate  <- bind_scales(cate_results, \(x) x$gate)
+# Modifiers and levels keep the pipeline's order; "Non.white" is a formula-safe label.
+tidy_level <- \(x) gsub(".", "-", x, fixed = TRUE)
+gate  <- bind_scales(cate_results, \(x) x$gate) |>
+  mutate(modifier = fct_inorder(str_to_title(modifier)),
+         level    = fct_inorder(tidy_level(level)))
 waves <- levels(gate$wave)
 
-# One row per estimand x stratum; the window x scale blocks line up with the spanners.
+# One row per estimand x modifier level; the window x scale blocks line up with the spanners.
 cate_wide <- function(type_, levels_, caption) {
   gate |>
     filter(type == type_) |>
-    mutate(estimand     = factor(estimand, levels = levels_),
-           strata_label = as.character(strata_label)) |>
-    select(scale, wave, estimand, strata_id, strata_label, effect, ll, ul) |>
+    mutate(estimand = factor(estimand, levels = levels_)) |>
+    select(scale, wave, estimand, modifier, level, effect, ll, ul) |>
     # names_sort orders the blocks by factor level (wave, then scale) so they line up with the spanners.
     pivot_wider(names_from  = c(wave, scale),
                 values_from = c(effect, ll, ul),
                 names_vary  = "slowest",
                 names_sort  = TRUE) |>
-    arrange(estimand, strata_id) |>
-    select(-strata_id) |>
-    mutate(estimand = as.character(estimand)) |>
+    arrange(estimand, modifier, level) |>
     knitr::kable(
       digits    = 2,
-      col.names = c("Estimand", "Stratum (sex:ethnicity)",
+      col.names = c("Estimand", "Modifier", "Level",
                     rep(c("Effect", "LL", "UL"), length(waves) * length(scales))),
       caption   = caption
     ) |>
-    kableExtra::add_header_above(c(" " = 2, setNames(rep(3, length(waves) * length(scales)), rep(scales, length(waves))))) |>
-    kableExtra::add_header_above(c(" " = 2, setNames(rep(3 * length(scales), length(waves)), window_labels[waves])))
+    kableExtra::add_header_above(c(" " = 3, setNames(rep(3, length(waves) * length(scales)), rep(scales, length(waves))))) |>
+    kableExtra::add_header_above(c(" " = 3, setNames(rep(3 * length(scales), length(waves)), window_labels[waves])))
 }
 
 cate_wide("mean", regimes,
-          "Stratum-specific counterfactual mean SF-12 score under each regime by SF-12 scale, pooled across imputations with Rubin's rules")
+          "Counterfactual mean SF-12 score under each regime by level of each modifier and SF-12 scale, pooled across imputations with Rubin's rules")
 ```
 
 ```{r cate-table}
 #| output: true
 #| column: screen-inset
 cate_wide("ate", contrasts,
-          "Stratum-specific contrasts with never (negative = SF-12 points lost) by SF-12 scale, pooled across imputations with Rubin's rules")
+          "Contrasts with never (negative = SF-12 points lost) by level of each modifier and SF-12 scale, pooled across imputations with Rubin's rules")
 ```
 
-## Caterpillar plot
+## Contrasts with `never` by level
 
-```{r plot-cate-caterpillar}
+```{r plot-cate-levels}
 #| output: true
 #| include: true
 #| eval: true
 #| column: screen-inset
-#| fig-cap: "Stratum-specific contrasts (GATE) of each financial distress regime, for the SF-12 mental (MCS) and physical (PCS) component summaries (95% CI), by analytic window (waves 3–4, 8–9 and 12–13). Negative values are SF-12 points lost relative to never being distressed. Dashed lines are that scale's and window's marginal LTMLE contrast, and shaded bands its 95% CI."
-#| fig-width: 14
-#| fig-height: 8
+#| fig-cap: "Average treatment effect of each financial distress regime with never being distressed, for the SF-12 mental (MCS) and physical (PCS) component summaries (95% CI), by window (waves 3–4, 8–9 and 12–13). The first row is the LTMLE estimate for the whole sample; the other rows are DR-learner estimates within each level of sex, ethnicity and education, one modifier at a time. Negative values are SF-12 points lost relative to never being distressed."
+#| fig-width: 16
+#| fig-height: 9
 #| fig-dpi: 96
 #| out-width: 75%
 
-# One stratum order for every window (sorted by the index window's MCS effect),
-# so the rows line up across the three panels.
-gate_ate <- gate |>
+# The contrast plot of the main results, with one more row of panels per modifier.
+by_level <- bind_rows(
+  mutate(bind_scales(ltmle_results), modifier = "Overall (LTMLE)", level = "Overall"),
+  mutate(gate, across(c(modifier, level), as.character))
+) |>
   filter(type == "ate") |>
-  mutate(estimand = factor(estimand, levels = contrasts))
+  mutate(estimand = factor(estimand, levels = contrasts),
+         modifier = fct_inorder(modifier),
+         level    = fct_inorder(level))
 
-strata_order <- gate_ate |>
-  filter(scale == "MCS", wave == "w8.9", estimand == "permanent - never") |>
-  arrange(effect) |>
-  pull(strata_label) |>
-  as.character()
-strata_order <- unique(c(strata_order, setdiff(as.character(gate_ate$strata_label), strata_order)))
+# Colour is the level's position within its modifier, shape is the modifier, so every
+# level has its own key. The three colours are distinguishable under colour blindness.
+level_keys <- by_level |>
+  distinct(modifier, level) |>
+  mutate(shape  = c(18, 16, 17, 15)[as.integer(modifier)]) |>
+  mutate(colour = c("#257de0", "#f47230", "#00b894")[row_number()], .by = modifier) |>
+  mutate(colour = if_else(level == "Overall", "#191919", colour))
 
-ref_ate <- bind_scales(ltmle_results) |>
-  filter(type == "ate") |>
-  transmute(scale, wave, estimand = factor(estimand, levels = contrasts), ref = effect, ll, ul)
+dodge <- position_dodge(width = 0.65, orientation = "y", reverse = TRUE)
 
-cate_caterpillar <- plot_by_wave(
-  \(w) gate_ate |>
-    filter(wave == w) |>
-    mutate(strata_label = factor(as.character(strata_label), levels = strata_order)) |>
-    ggplot(aes(x = effect, y = strata_label)) +
-    theme_bw() +
-    # Marginal LTMLE 95% CI as a full-height band, drawn first so strata sit on top of it.
-    geom_rect(data = filter(ref_ate, wave == w), aes(xmin = ll, xmax = ul, fill = estimand),
-              ymin = -Inf, ymax = Inf, alpha = 0.15, inherit.aes = FALSE) +
-    geom_vline(xintercept = 0, linetype = "dotted", colour = "grey60") +
-    geom_vline(data = filter(ref_ate, wave == w), aes(xintercept = ref, colour = estimand),
-               linetype = "dashed") +
-    geom_pointrange(aes(xmin = ll, xmax = ul, colour = estimand), size = 0.4) +
-    # drop = FALSE keeps each contrast's colour fixed across panels, matching the contrast plot.
-    scale_colour_brewer(palette = "Set1", drop = FALSE, aesthetics = c("colour", "fill")) +
-    scale_x_continuous(breaks = c(-15,-10, -5, 0)) +
-    labs(x = "Difference in SF-12 points\nfrom never distressed (95% CI)",
-         y = NULL) +
-    facet_grid(estimand ~ scale) +
-    theme(panel.grid.minor = element_blank()),
-  xlim = range(0, gate_ate$ll, gate_ate$ul, ref_ate$ll, ref_ate$ul, na.rm = TRUE)
+build_by_level <- \(w) by_level |>
+  filter(wave == w) |>
+  ggplot(aes(x = effect, y = estimand,
+             colour = level, shape = level,
+             xmin = ll, xmax = ul)) +
+  theme_bw() +
+  geom_vline(xintercept = 0, linetype = "dotted", colour = "grey60") +
+  geom_errorbar(orientation = "y", width = 0.35, position = dodge) +
+  geom_point(size = 2.5, position = dodge) +
+  scale_colour_manual(values = deframe(select(level_keys, level, colour)), name = NULL) +
+  scale_shape_manual(values = deframe(select(level_keys, level, shape)), name = NULL) +
+  guides(colour = guide_legend(nrow = 1), shape = guide_legend(nrow = 1)) +
+  labs(x = "Causal mean difference in SF-12 score (95% CI)
+  (Reference: never distressed)", y = NULL) +
+  facet_grid(modifier ~ scale, scales = "fixed") +
+  theme(panel.grid.minor = element_blank())
+
+# plot_by_wave() drops the legends; here the y-axis does not name the levels, so add one back.
+cate_levels <- cowplot::plot_grid(
+  plot_by_wave(build_by_level, xlim = range(0, by_level$ll, by_level$ul, na.rm = TRUE)),
+  cowplot::get_plot_component(build_by_level(names(window_labels)[1]) + theme(legend.position = "bottom"),
+                              "guide-box-bottom"),
+  ncol = 1, rel_heights = c(1, 0.06)
 )
 
-print(cate_caterpillar)
+print(cate_levels)
 
 ggsave(
-  filename = here::here("outputs", "figs", "ltmle_cate_caterpillar.png"),
-  plot     = cate_caterpillar,
-  width = 16, height = 10, dpi = 300
+  filename = here::here("outputs", "figs", "ltmle_cate_levels.png"),
+  plot     = cate_levels,
+  width = 16, height = 9, dpi = 300, bg = "white"
 )
+```
+
+## Differences between levels
+
+These tests are exploratory. They ask whether each contrast with `never` differs between the levels of a modifier. Sex and ethnicity have two levels, compared with a Welch t-test on the pseudo-outcomes. Education has three, so a Welch ANOVA tests for any difference and Welch t-tests compare each pair. Estimates, standard errors and degrees of freedom were pooled across imputations with Rubin's rules. The adjusted p-values control the false discovery rate (Benjamini–Hochberg) over the 18 tests of each window and SF-12 scale; the confidence intervals are not adjusted. A negative difference means that the first-named level loses more SF-12 points.
+
+```{r cate-level-tests}
+#| output: true
+#| column: screen-inset
+format_p <- \(p) if_else(p < 0.001, "<0.001", sprintf("%.3f", p))
+
+level_diffs <- bind_scales(cate_results, \(x) x$level_tests) |>
+  mutate(estimand   = factor(estimand, levels = contrasts),
+         modifier   = factor(str_to_title(modifier), levels = levels(gate$modifier)),
+         comparison = tidy_level(comparison),
+         difference = if_else(is.na(effect), "–", sprintf("%.2f (%.2f, %.2f)", effect, ll, ul)),
+         test       = if_else(is.na(df1), sprintf("t(%.0f) = %.2f", df2, statistic),
+                              sprintf("F(%.0f, %.0f) = %.2f", df1, df2, statistic)),
+         across(c(p, p_adj), format_p))
+
+# One table per window: contrasts as row groups, the two SF-12 scales side by side.
+level_table <- function(w) {
+  tab <- level_diffs |>
+    filter(wave == w) |>
+    select(scale, estimand, modifier, comparison, difference, test, p, p_adj) |>
+    pivot_wider(names_from  = scale,
+                values_from = c(difference, test, p, p_adj),
+                names_vary  = "slowest",
+                names_sort  = TRUE) |>
+    # arrange() keeps the pipeline's order within a modifier: ANOVA first, then the pairs
+    arrange(estimand, modifier)
+  tab |>
+    mutate(modifier = if_else(duplicated(paste(estimand, modifier)), "", as.character(modifier))) |>
+    select(-estimand) |>
+    knitr::kable(
+      align     = c("l", "l", rep(c("r", "l", "r", "r"), length(scales))),
+      col.names = c("Modifier", "Comparison",
+                    rep(c("Difference (95% CI)", "Test", "p", "Adjusted p"), length(scales))),
+      caption   = paste0("Differences between levels in the effect of each regime, ", window_labels[[w]],
+                         ". \"Any difference\" is the Welch ANOVA; the other rows are Welch t-tests.")
+    ) |>
+    kableExtra::add_header_above(c(" " = 2, setNames(rep(4, length(scales)), scales))) |>
+    kableExtra::pack_rows(index = summary(tab$estimand))
+}
+
+level_table("w3.4")
+level_table("w8.9")
+level_table("w12.13")
 ```
